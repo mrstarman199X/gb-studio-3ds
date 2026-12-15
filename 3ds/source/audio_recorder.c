@@ -168,7 +168,7 @@ void run_audio_recorder(const char *project_path,
                 copy_pending_samples(mic_buffer, mic_data_size, &mic_position,
                                      audio_buffer, &audio_size);
                 recording = false;
-                trim_end = audio_size & ~1u;
+                trim_end = audio_size & ~31u;
             }
             break;
         }
@@ -209,11 +209,11 @@ void run_audio_recorder(const char *project_path,
             message = "Recording ready. Set trim, preview, then export.";
         }
 
-        const u32 trim_step = (SAMPLE_RATE / 4) * 2;
-        if (!recording && trim_end > trim_start + 2) {
+        const u32 trim_step = 8192; /* Keep CSND preview buffers 32-byte aligned. */
+        if (!recording && trim_end > trim_start + 32) {
             if (down & KEY_L) {
                 trim_start = trim_start + trim_step < trim_end
-                    ? trim_start + trim_step : trim_end - 2;
+                    ? trim_start + trim_step : trim_end - 32;
                 message = "Trim start moved forward.";
             }
             if (down & KEY_R) {
@@ -223,12 +223,12 @@ void run_audio_recorder(const char *project_path,
             }
             if (down & KEY_UP) {
                 trim_end = trim_end + trim_step < audio_size
-                    ? trim_end + trim_step : (audio_size & ~1u);
+                    ? trim_end + trim_step : (audio_size & ~31u);
                 message = "Trim end moved later.";
             }
             if (down & KEY_DOWN) {
                 trim_end = trim_end > trim_start + trim_step
-                    ? trim_end - trim_step : trim_start + 2;
+                    ? trim_end - trim_step : trim_start + 32;
                 message = "Trim end moved earlier.";
             }
             if (down & KEY_SELECT) {
@@ -239,7 +239,7 @@ void run_audio_recorder(const char *project_path,
         }
 
         u32 trimmed_size = trim_end > trim_start ? trim_end - trim_start : 0;
-        if ((down & KEY_X) && !recording && trimmed_size >= 2) {
+        if ((down & KEY_X) && !recording && trimmed_size >= 32) {
             stop_playback();
             u8 *play_buffer = audio_buffer + trim_start;
             if (R_SUCCEEDED(GSPGPU_FlushDataCache(play_buffer, trimmed_size)) &&
