@@ -52,7 +52,8 @@ static void select_item(void) {
             notice = "Project browser closed.";
             break;
         case 1:
-            notice = "Sprite editor is not connected yet.";
+            run_project_browser(&top_console, &bottom_console);
+            notice = "Sprite editor session closed.";
             break;
         case 2:
             run_audio_recorder(&top_console, &bottom_console);
