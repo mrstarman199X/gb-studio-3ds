@@ -195,7 +195,7 @@ void run_audio_recorder(const char *project_path,
             if (audio_size >= AUDIO_BUFFER_SIZE) {
                 MICU_StopSampling();
                 recording = false;
-                trim_end = audio_size & ~1u;
+                trim_end = audio_size & ~31u;
                 message = "Memory limit reached. Trim, preview, or export.";
             }
         }
@@ -205,7 +205,7 @@ void run_audio_recorder(const char *project_path,
             copy_pending_samples(mic_buffer, mic_data_size, &mic_position,
                                  audio_buffer, &audio_size);
             recording = false;
-            trim_end = audio_size & ~1u;
+            trim_end = audio_size & ~31u;
             message = "Recording ready. Set trim, preview, then export.";
         }
 
@@ -252,7 +252,7 @@ void run_audio_recorder(const char *project_path,
             }
         }
 
-        if ((down & KEY_Y) && !recording && trimmed_size >= 2) {
+        if ((down & KEY_Y) && !recording && trimmed_size >= 32) {
             if (save_recording(project_path, audio_buffer + trim_start,
                                trimmed_size, saved_path, sizeof(saved_path))) {
                 message = project_path ? "Saved converted WAV in project assets/sounds." : "Saved GB Studio-ready WAV to SD card.";
