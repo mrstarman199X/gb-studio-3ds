@@ -26,7 +26,7 @@ An existing project is recognized when it is in its own folder and contains a ma
 
 - Project list: D-pad to select, **A** to inspect, **X** to create a blank project, **Y** to refresh.
 - Project details: **X** opens the sprite editor; **Y** opens the microphone recorder.
-- Sprite editor: D-pad or touch to draw, **A** to place a pixel, **L/R** to change shade, **X** to clear, **Y** to save PNG plus `.gbsres`.
+- Sprite editor: D-pad or touch to draw, **A** to place a pixel, **L/R** to change shade, **SELECT** to add/select frames, **START** to preview the loop, **X** to clear the current frame, **Y** to save PNG plus `.gbsres`.
 - Sound recorder: hold **A** to record and release to stop; **L/R** adjust trim start, **Up/Down** adjust trim end, **SELECT** resets the trim, **X** previews, **Y** exports the WAV.
 
 ## Working now
@@ -35,7 +35,7 @@ An existing project is recognized when it is in its own folder and contains a ma
 - D-pad, buttons, and touchscreen menu navigation.
 - SD-card project browser that finds standard GB Studio project folders, reads their `.gbsproj` metadata, and counts common resource/asset files.
 - Blank-project creation from the original GB Studio blank template embedded in the homebrew RomFS; it writes a normal named `.gbsproj` project folder to the SD card.
-- A native 16×16, four-color sprite pixel editor with D-pad/touch input and PNG and matching `.gbsres` metadata export directly into a selected project's `assets/sprites` folder, so the new sprite is recognized by GB Studio.
+- A native 16×16, four-color sprite editor with D-pad/touch input, up to four animation frames, loop preview, and PNG plus matching `.gbsres` metadata export directly into a selected project's `assets/sprites` folder.
 - A 3DS microphone recorder using libctru's MIC service, with adjustable start/end trimming and preview.
 - Captured audio preview through CSND.
 - WAV export directly into a selected project's `assets/sounds/` folder as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler. A standalone recordings folder is used only when no project is supplied.
@@ -46,7 +46,7 @@ GitHub Actions has successfully cross-compiled the `.3dsx`, `.elf`, and `.smdh` 
 
 ## Not connected yet
 
-Animation/frame management, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device build workflow still need to be ported. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into an editor.
+Multi-state/directional animation editing, importing and editing existing sprite images, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device build workflow still need to be ported. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into the full editor.
 
 ## Porting rules
 
