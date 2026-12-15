@@ -129,6 +129,8 @@ void run_audio_recorder(const char *project_path,
     u8 *audio_buffer = (u8 *)linearAlloc(AUDIO_BUFFER_SIZE);
     u32 mic_position = 0;
     u32 audio_size = 0;
+    u32 trim_start = 0;
+    u32 trim_end = 0;
     u32 mic_data_size = 0;
     bool mic_ready = false;
     bool csnd_ready = false;
@@ -161,12 +163,21 @@ void run_audio_recorder(const char *project_path,
         u32 held = hidKeysHeld();
 
         if (down & KEY_B) {
+            if (recording) {
+                MICU_StopSampling();
+                copy_pending_samples(mic_buffer, mic_data_size, &mic_position,
+                                     audio_buffer, &audio_size);
+                recording = false;
+                trim_end = audio_size & ~1u;
+            }
             break;
         }
 
         if ((down & KEY_A) && !recording) {
             stop_playback();
             audio_size = 0;
+            trim_start = 0;
+            trim_end = 0;
             mic_position = 0;
             if (R_SUCCEEDED(MICU_StartSampling(
                     MICU_ENCODING_PCM16_SIGNED, MICU_SAMPLE_RATE_16360,
@@ -184,7 +195,8 @@ void run_audio_recorder(const char *project_path,
             if (audio_size >= AUDIO_BUFFER_SIZE) {
                 MICU_StopSampling();
                 recording = false;
-                message = "Memory limit reached. X previews, Y saves.";
+                trim_end = audio_size & ~1u;
+                message = "Memory limit reached. Trim, preview, or export.";
             }
         }
 
@@ -193,24 +205,56 @@ void run_audio_recorder(const char *project_path,
             copy_pending_samples(mic_buffer, mic_data_size, &mic_position,
                                  audio_buffer, &audio_size);
             recording = false;
-            message = "Recording ready. X previews, Y saves.";
+            trim_end = audio_size & ~1u;
+            message = "Recording ready. Set trim, preview, then export.";
         }
 
-        if ((down & KEY_X) && !recording && audio_size > 0) {
-            stop_playback();
-            if (R_SUCCEEDED(GSPGPU_FlushDataCache(audio_buffer, audio_size)) &&
-                R_SUCCEEDED(csndPlaySound(
-                    0x8, SOUND_ONE_SHOT | SOUND_FORMAT_16BIT, SAMPLE_RATE,
-                    1.0f, 0.0f, (u32 *)audio_buffer, NULL, audio_size))) {
-                message = "Playing the captured recording.";
-            } else {
-                message = "Could not play the recording.";
+        const u32 trim_step = (SAMPLE_RATE / 4) * 2;
+        if (!recording && trim_end > trim_start + 2) {
+            if (down & KEY_L) {
+                trim_start = trim_start + trim_step < trim_end
+                    ? trim_start + trim_step : trim_end - 2;
+                message = "Trim start moved forward.";
+            }
+            if (down & KEY_R) {
+                trim_start = trim_start > trim_step
+                    ? trim_start - trim_step : 0;
+                message = "Trim start moved backward.";
+            }
+            if (down & KEY_UP) {
+                trim_end = trim_end + trim_step < audio_size
+                    ? trim_end + trim_step : (audio_size & ~1u);
+                message = "Trim end moved later.";
+            }
+            if (down & KEY_DOWN) {
+                trim_end = trim_end > trim_start + trim_step
+                    ? trim_end - trim_step : trim_start + 2;
+                message = "Trim end moved earlier.";
+            }
+            if (down & KEY_SELECT) {
+                trim_start = 0;
+                trim_end = audio_size & ~1u;
+                message = "Trim reset to the full recording.";
             }
         }
 
-        if ((down & KEY_Y) && !recording && audio_size > 0) {
-            if (save_recording(project_path, audio_buffer, audio_size, saved_path,
-                               sizeof(saved_path))) {
+        u32 trimmed_size = trim_end > trim_start ? trim_end - trim_start : 0;
+        if ((down & KEY_X) && !recording && trimmed_size >= 2) {
+            stop_playback();
+            u8 *play_buffer = audio_buffer + trim_start;
+            if (R_SUCCEEDED(GSPGPU_FlushDataCache(play_buffer, trimmed_size)) &&
+                R_SUCCEEDED(csndPlaySound(
+                    0x8, SOUND_ONE_SHOT | SOUND_FORMAT_16BIT, SAMPLE_RATE,
+                    1.0f, 0.0f, (u32 *)play_buffer, NULL, trimmed_size))) {
+                message = "Playing the trimmed selection.";
+            } else {
+                message = "Could not play the trimmed selection.";
+            }
+        }
+
+        if ((down & KEY_Y) && !recording && trimmed_size >= 2) {
+            if (save_recording(project_path, audio_buffer + trim_start,
+                               trimmed_size, saved_path, sizeof(saved_path))) {
                 message = project_path ? "Saved converted WAV in project assets/sounds." : "Saved GB Studio-ready WAV to SD card.";
             } else {
                 message = "Could not save WAV. Check SD card space.";
@@ -224,8 +268,12 @@ void run_audio_recorder(const char *project_path,
         printf("\x1b[5;1HExport: 8-bit mono WAV at 8000 Hz");
         printf("\x1b[7;1HResampled and quantized for GB Studio");
         printf("\x1b[9;1HRecorded: %lu bytes", (unsigned long)audio_size);
+        printf("\x1b[11;1HTrim start: %.2f sec",
+               (double)trim_start / (SAMPLE_RATE * 2.0));
+        printf("\x1b[12;1HTrim end: %.2f sec",
+               (double)trim_end / (SAMPLE_RATE * 2.0));
         if (saved_path[0]) {
-            printf("\x1b[11;1H%s", saved_path);
+            printf("\x1b[14;1H%s", saved_path);
         }
 
         consoleSelect(bottom_console);
@@ -234,8 +282,10 @@ void run_audio_recorder(const char *project_path,
         printf("\x1b[3;1HHold A: record");
         printf("\x1b[5;1HRelease A: stop recording");
         printf("\x1b[7;1HX: preview   Y: export GB WAV");
-        printf("\x1b[9;1HB: return to main menu");
+        printf("\x1b[9;1HL/R: trim start  Up/Down: trim end");
+        printf("\x1b[11;1HSELECT: reset trim");
         printf("\x1b[13;1H%s", message);
+        printf("\x1b[17;1HB: return to project");
 
         gspWaitForVBlank();
     }

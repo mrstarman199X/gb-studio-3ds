@@ -20,7 +20,7 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 - SD-card project browser that finds standard GB Studio project folders, reads their `.gbsproj` metadata, and counts common resource/asset files.
 - Blank-project creation from the original GB Studio blank template embedded in the homebrew RomFS; it writes a normal named `.gbsproj` project folder to the SD card.
 - A native 16×16, four-color sprite pixel editor with D-pad/touch input and PNG export directly into a selected project's `assets/sprites` folder.
-- A 3DS microphone recorder using libctru's MIC service.
+- A 3DS microphone recorder using libctru's MIC service, with adjustable start/end trimming and preview.
 - Captured audio preview through CSND.
 - WAV export directly into a selected project's `assets/sounds/` folder as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler. A standalone recordings folder is used only when no project is supplied.
 
