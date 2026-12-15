@@ -19,7 +19,7 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 - D-pad, buttons, and touchscreen menu navigation.
 - A 3DS microphone recorder using libctru's MIC service.
 - Captured audio preview through CSND.
-- WAV export to `sdmc:/3ds/gb-studio/recordings/` as 16-bit mono PCM at 16,360 Hz. Recordings are named sequentially and are suitable as source audio to import into a GB Studio project.
+- WAV export to `sdmc:/3ds/gb-studio/recordings/` as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes the captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler, ready to import as a sound effect.
 
 ## Not connected yet
 

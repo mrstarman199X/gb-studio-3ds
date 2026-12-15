@@ -75,7 +75,6 @@ int main(int argc, char **argv) {
     gfxInitDefault();
     consoleInit(GFX_TOP, &top_console);
     consoleInit(GFX_BOTTOM, &bottom_console);
-    hidSetRepeat(25, 5);
 
     draw_top_screen();
     draw_bottom_screen();

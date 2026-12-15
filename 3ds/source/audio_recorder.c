@@ -45,30 +45,60 @@ static bool save_recording(const u8 *audio_buffer, u32 audio_size,
     mkdir("sdmc:/3ds/gb-studio", 0777);
     mkdir("sdmc:/3ds/gb-studio/recordings", 0777);
 
+    const u32 source_samples = audio_size / 2;
+    const u32 output_samples = (source_samples * 8000) / SAMPLE_RATE;
+    if (source_samples == 0 || output_samples == 0) {
+        return false;
+    }
+
     char path[128];
     for (unsigned int i = 1; i <= 99; i++) {
         snprintf(path, sizeof(path),
-                 "sdmc:/3ds/gb-studio/recordings/recording_%02u.wav", i);
+                 "sdmc:/3ds/gb-studio/recordings/sound_effect_%02u.wav", i);
         if (access(path, F_OK) != 0) {
             FILE *file = fopen(path, "wb");
             if (!file) {
                 return false;
             }
 
+            /* GB Studio's WAV importer accepts uncompressed 8-bit mono at 8 kHz. */
             fwrite("RIFF", 1, 4, file);
-            write_u32(file, 36 + audio_size);
+            write_u32(file, 36 + output_samples);
             fwrite("WAVEfmt ", 1, 8, file);
             write_u32(file, 16);
             write_u16(file, 1);
             write_u16(file, 1);
-            write_u32(file, SAMPLE_RATE);
-            write_u32(file, SAMPLE_RATE * 2);
-            write_u16(file, 2);
-            write_u16(file, 16);
+            write_u32(file, 8000);
+            write_u32(file, 8000);
+            write_u16(file, 1);
+            write_u16(file, 8);
             fwrite("data", 1, 4, file);
-            write_u32(file, audio_size);
-            size_t written = fwrite(audio_buffer, 1, audio_size, file);
-            bool ok = written == audio_size && fclose(file) == 0;
+            write_u32(file, output_samples);
+
+            for (u32 sample = 0; sample < output_samples; sample++) {
+                double source_position =
+                    ((double)sample * (double)SAMPLE_RATE) / 8000.0;
+                u32 first = (u32)source_position;
+                u32 second = first + 1 < source_samples ? first + 1 : first;
+                double fraction = source_position - (double)first;
+
+                u32 first_offset = first * 2;
+                u32 second_offset = second * 2;
+                s16 first_value = (s16)(
+                    (u16)audio_buffer[first_offset] |
+                    ((u16)audio_buffer[first_offset + 1] << 8));
+                s16 second_value = (s16)(
+                    (u16)audio_buffer[second_offset] |
+                    ((u16)audio_buffer[second_offset + 1] << 8));
+                double interpolated = (double)first_value +
+                    ((double)second_value - (double)first_value) * fraction;
+                int converted = (int)((interpolated + 32768.0) / 256.0);
+                if (converted < 0) converted = 0;
+                if (converted > 255) converted = 255;
+                fputc(converted, file);
+            }
+
+            bool ok = !ferror(file) && fclose(file) == 0;
             if (!ok) {
                 return false;
             }
@@ -167,7 +197,7 @@ void run_audio_recorder(PrintConsole *top_console,
         if ((down & KEY_Y) && !recording && audio_size > 0) {
             if (save_recording(audio_buffer, audio_size, saved_path,
                                sizeof(saved_path))) {
-                message = "Saved WAV to SD card.";
+                message = "Saved GB Studio-ready 8-bit / 8 kHz WAV.";
             } else {
                 message = "Could not save WAV. Check SD card space.";
             }
