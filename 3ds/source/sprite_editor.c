@@ -9,6 +9,7 @@
 
 #define SPRITE_WIDTH 16
 #define SPRITE_HEIGHT 16
+#define MAX_FRAMES 4
 #define GRID_LEFT 32
 #define GRID_TOP 24
 #define GRID_CELL_WIDTH 16
@@ -59,21 +60,26 @@ static u32 adler32(const unsigned char *data, size_t length) {
 }
 
 static int save_sprite_png(const char *filename,
-                           const unsigned char pixels[SPRITE_WIDTH * SPRITE_HEIGHT]) {
-    unsigned char raw[SPRITE_HEIGHT * (1 + SPRITE_WIDTH * 4)];
+                           const unsigned char pixels[MAX_FRAMES][SPRITE_WIDTH * SPRITE_HEIGHT],
+                           int frame_count) {
+    u32 sheet_width = SPRITE_WIDTH * (u32)frame_count;
+    unsigned char raw[SPRITE_HEIGHT * (1 + SPRITE_WIDTH * MAX_FRAMES * 4)];
     size_t raw_size = 0;
     for (int y = 0; y < SPRITE_HEIGHT; y++) {
         raw[raw_size++] = 0;
-        for (int x = 0; x < SPRITE_WIDTH; x++) {
-            unsigned char color = pixels[y * SPRITE_WIDTH + x] & 3;
-            raw[raw_size++] = sprite_rgb[color][0];
-            raw[raw_size++] = sprite_rgb[color][1];
-            raw[raw_size++] = sprite_rgb[color][2];
-            raw[raw_size++] = color == 0 ? 0 : 255;
+        for (int frame = 0; frame < frame_count; frame++) {
+            for (int x = 0; x < SPRITE_WIDTH; x++) {
+                unsigned char color = pixels[frame][y * SPRITE_WIDTH + x] & 3;
+                raw[raw_size++] = sprite_rgb[color][0];
+                raw[raw_size++] = sprite_rgb[color][1];
+                raw[raw_size++] = sprite_rgb[color][2];
+                raw[raw_size++] = color == 0 ? 0 : 255;
+            }
         }
     }
 
-    unsigned char compressed[1100];
+    /* A zlib stream containing one uncompressed DEFLATE block. */
+    unsigned char compressed[4300];
     size_t compressed_size = 0;
     compressed[compressed_size++] = 0x78;
     compressed[compressed_size++] = 0x01;
@@ -93,7 +99,9 @@ static int save_sprite_png(const char *filename,
     compressed[compressed_size++] = checksum;
 
     unsigned char header[13] = {
-        0, 0, 0, SPRITE_WIDTH, 0, 0, 0, SPRITE_HEIGHT, 8, 6, 0, 0, 0
+        (sheet_width >> 24) & 0xff, (sheet_width >> 16) & 0xff,
+        (sheet_width >> 8) & 0xff, sheet_width & 0xff,
+        0, 0, 0, SPRITE_HEIGHT, 8, 6, 0, 0, 0
     };
     FILE *file = fopen(filename, "wb");
     if (!file) return 0;
@@ -108,7 +116,6 @@ static int save_sprite_png(const char *filename,
     return ok;
 }
 
-
 static void generate_uuid(char output[37]) {
     static u32 counter = 1;
     u32 now = (u32)time(NULL);
@@ -121,8 +128,8 @@ static void generate_uuid(char output[37]) {
              (unsigned long)(now ^ value));
 }
 
-static int write_sprite_resource(const char *resource_path,
-                                 const char *name, const char *filename) {
+static int write_sprite_resource(const char *resource_path, const char *name,
+                                 const char *filename, int frame_count) {
     char sprite_id[37], state_id[37];
     generate_uuid(sprite_id);
     generate_uuid(state_id);
@@ -137,50 +144,50 @@ static int write_sprite_resource(const char *resource_path,
     FILE *file = fopen(resource_path, "wb");
     if (!file) return 0;
     fprintf(file,
-        "{\n"
-        "  \"_resourceType\": \"sprite\",\n"
-        "  \"id\": \"%s\",\n"
-        "  \"name\": \"%s\",\n"
-        "  \"symbol\": \"%s\",\n"
-        "  \"filename\": \"%s\",\n"
-        "  \"numTiles\": 2,\n"
-        "  \"checksum\": \"\",\n"
-        "  \"width\": 16, \"height\": 16,\n"
+        "{\n  \"_resourceType\": \"sprite\",\n"
+        "  \"id\": \"%s\",\n  \"name\": \"%s\",\n"
+        "  \"symbol\": \"%s\",\n  \"filename\": \"%s\",\n"
+        "  \"numTiles\": %d, \"checksum\": \"\",\n"
+        "  \"width\": %d, \"height\": 16,\n"
         "  \"canvasOriginX\": 0, \"canvasOriginY\": 0,\n"
         "  \"canvasWidth\": 16, \"canvasHeight\": 16,\n"
         "  \"boundsX\": 0, \"boundsY\": -8,\n"
         "  \"boundsWidth\": 16, \"boundsHeight\": 16,\n"
-        "  \"animSpeed\": 15,\n"
-        "  \"states\": [{\n"
+        "  \"animSpeed\": 15,\n  \"states\": [{\n"
         "    \"id\": \"%s\", \"name\": \"\",\n"
         "    \"animationType\": \"fixed\", \"flipLeft\": false,\n"
         "    \"animations\": [\n",
-        sprite_id, name, symbol, filename, state_id);
+        sprite_id, name, symbol, filename, frame_count * 2,
+        frame_count * 16, state_id);
 
     for (int animation = 0; animation < 8; animation++) {
-        char animation_id[37], frame_id[37];
+        char animation_id[37];
         generate_uuid(animation_id);
-        generate_uuid(frame_id);
-        fprintf(file,
-            "      { \"id\": \"%s\", \"frames\": [{\n"
-            "        \"id\": \"%s\", \"tiles\": [",
-            animation_id, frame_id);
-        if (animation == 0) {
-            char tile_left_id[37], tile_right_id[37];
-            generate_uuid(tile_left_id);
-            generate_uuid(tile_right_id);
-            fprintf(file,
-                "{\"id\":\"%s\",\"x\":0,\"y\":0,\"sliceX\":0,"
-                "\"sliceY\":0,\"flipX\":false,\"flipY\":false,"
-                "\"palette\":0,\"paletteIndex\":0,\"objPalette\":\"OBP0\","
-                "\"priority\":false},"
-                "{\"id\":\"%s\",\"x\":8,\"y\":0,\"sliceX\":8,"
-                "\"sliceY\":0,\"flipX\":false,\"flipY\":false,"
-                "\"palette\":0,\"paletteIndex\":0,\"objPalette\":\"OBP0\","
-                "\"priority\":false}",
-                tile_left_id, tile_right_id);
+        int count = animation == 0 ? frame_count : 1;
+        fprintf(file, "      { \"id\": \"%s\", \"frames\": [", animation_id);
+        for (int frame = 0; frame < count; frame++) {
+            char frame_id[37];
+            generate_uuid(frame_id);
+            fprintf(file, "%s{ \"id\": \"%s\", \"tiles\": [",
+                    frame == 0 ? "" : ",", frame_id);
+            if (animation == 0) {
+                char left_id[37], right_id[37];
+                generate_uuid(left_id);
+                generate_uuid(right_id);
+                fprintf(file,
+                    "{\"id\":\"%s\",\"x\":0,\"y\":0,\"sliceX\":%d,"
+                    "\"sliceY\":0,\"flipX\":false,\"flipY\":false,"
+                    "\"palette\":0,\"paletteIndex\":0,\"objPalette\":\"OBP0\","
+                    "\"priority\":false},"
+                    "{\"id\":\"%s\",\"x\":8,\"y\":0,\"sliceX\":%d,"
+                    "\"sliceY\":0,\"flipX\":false,\"flipY\":false,"
+                    "\"palette\":0,\"paletteIndex\":0,\"objPalette\":\"OBP0\","
+                    "\"priority\":false}",
+                    left_id, frame * 16, right_id, frame * 16 + 8);
+            }
+            fprintf(file, "]}");
         }
-        fprintf(file, "]}]}%s\n", animation == 7 ? "" : ",");
+        fprintf(file, "]}%s\n", animation == 7 ? "" : ",");
     }
     fprintf(file, "    ]\n  }]\n}\n");
     int ok = !ferror(file);
@@ -190,12 +197,12 @@ static int write_sprite_resource(const char *resource_path,
 }
 
 static int save_sprite(const char *project_path,
-                       const unsigned char pixels[SPRITE_WIDTH * SPRITE_HEIGHT],
-                       char *saved_path, size_t saved_path_size) {
+                       const unsigned char pixels[MAX_FRAMES][SPRITE_WIDTH * SPRITE_HEIGHT],
+                       int frame_count, char *saved_path, size_t saved_path_size) {
     char name[64] = "";
     static SwkbdState keyboard;
     swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, sizeof(name) - 1);
-    swkbdSetHintText(&keyboard, "Name this 16x16 sprite");
+    swkbdSetHintText(&keyboard, "Name this sprite");
     swkbdSetValidation(&keyboard, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
     if (swkbdInputText(&keyboard, name, sizeof(name)) == SWKBD_BUTTON_NONE) return -1;
 
@@ -216,12 +223,11 @@ static int save_sprite(const char *project_path,
     mkdir(sprites_path, 0777);
     snprintf(filename, sizeof(filename), "%s/%s.png", sprites_path, name);
     if (access(filename, F_OK) == 0) return 0;
-    if (!save_sprite_png(filename, pixels)) return 0;
-    char resource_path[416];
+    if (!save_sprite_png(filename, pixels, frame_count)) return 0;
+    char resource_path[416], asset_filename[80];
     snprintf(resource_path, sizeof(resource_path), "%s.gbsres", filename);
-    char asset_filename[80];
     snprintf(asset_filename, sizeof(asset_filename), "%s.png", name);
-    if (!write_sprite_resource(resource_path, name, asset_filename)) {
+    if (!write_sprite_resource(resource_path, name, asset_filename, frame_count)) {
         remove(filename);
         return 0;
     }
@@ -230,44 +236,46 @@ static int save_sprite(const char *project_path,
 }
 
 static void draw_editor(PrintConsole *top_console, PrintConsole *bottom_console,
-                        const unsigned char pixels[SPRITE_WIDTH * SPRITE_HEIGHT],
-                        int cursor_x, int cursor_y, int selected_color,
+                        const unsigned char pixels[MAX_FRAMES][SPRITE_WIDTH * SPRITE_HEIGHT],
+                        int current_frame, int frame_count, int cursor_x,
+                        int cursor_y, int selected_color, bool preview_mode,
                         const char *message) {
     consoleSelect(top_console);
     consoleClear();
-    printf("\x1b[1;1HGB STUDIO - 16x16 SPRITE EDITOR");
-    printf("\x1b[3;1HSelected color: %d", selected_color);
-    printf("\x1b[5;1HPalette (L/R to change):");
+    printf("\x1b[1;1HGB STUDIO - SPRITE ANIMATION EDITOR");
+    printf("\x1b[3;1HFrame %d / %d", current_frame + 1, frame_count);
+    printf("\x1b[5;1HPalette (L/R):");
     for (int i = 0; i < 4; i++) printf("\x1b[%dm  %d  \x1b[0m ", ansi_colors[i], i);
-    printf("\x1b[8;1H0 = transparent");
-    printf("\x1b[10;1H1 = light green");
-    printf("\x1b[11;1H2 = dark green");
-    printf("\x1b[12;1H3 = darkest");
-    printf("\x1b[15;1HTouch or move the cursor to draw.");
-    printf("\x1b[17;1HOutput: standard 16x16 RGBA PNG.");
+    printf("\x1b[8;1H0 transparent  1 light  2 mid  3 dark");
+    printf("\x1b[11;1H16x16 frames; up to four per sprite.");
+    printf("\x1b[13;1H%s", preview_mode ? "PLAYING ANIMATION" : "EDITING FRAME");
+    printf("\x1b[16;1HOutput: GB Studio PNG sprite sheet + .gbsres");
 
     consoleSelect(bottom_console);
     consoleClear();
-    printf("\x1b[1;1HSPRITE CANVAS");
+    printf("\x1b[1;1HFRAME %d CANVAS", current_frame + 1);
     for (int y = 0; y < SPRITE_HEIGHT; y++) {
         printf("\x1b[%d;5H", y + 3);
         for (int x = 0; x < SPRITE_WIDTH; x++) {
-            unsigned char color = pixels[y * SPRITE_WIDTH + x] & 3;
-            if (x == cursor_x && y == cursor_y) printf("\x1b[7m");
+            unsigned char color = pixels[current_frame][y * SPRITE_WIDTH + x] & 3;
+            if (x == cursor_x && y == cursor_y && !preview_mode) printf("\x1b[7m");
             printf("\x1b[%dm  \x1b[0m", ansi_colors[color]);
         }
     }
-    printf("\x1b[21;1H%s", message);
-    printf("\x1b[23;1HD-pad: move  A: draw  L/R: color");
-    printf("\x1b[24;1HX: clear  Y: save PNG  B: exit");
+    printf("\x1b[21;1HF1    F2    F3    F4     +     PLAY");
+    printf("\x1b[22;1HSELECT: next/add frame   START: preview");
+    printf("\x1b[23;1H%s", message);
+    printf("\x1b[24;1HA: draw  X: clear  Y: save  B: exit");
 }
 
 void run_sprite_editor(const char *project_path,
                        PrintConsole *top_console,
                        PrintConsole *bottom_console) {
-    unsigned char pixels[SPRITE_WIDTH * SPRITE_HEIGHT] = {0};
+    unsigned char pixels[MAX_FRAMES][SPRITE_WIDTH * SPRITE_HEIGHT] = {{0}};
     int cursor_x = 0, cursor_y = 0, selected_color = 3;
-    const char *message = "Draw a sprite, then save it to this project.";
+    int current_frame = 0, frame_count = 1, preview_ticks = 0;
+    bool preview_mode = false;
+    const char *message = "Draw each frame; SELECT adds up to four frames.";
     char saved_path[384] = "";
 
     while (aptMainLoop()) {
@@ -275,37 +283,91 @@ void run_sprite_editor(const char *project_path,
         u32 down = hidKeysDown();
         u32 held = hidKeysHeld();
         if (down & KEY_B) break;
-        if (down & KEY_UP) cursor_y = cursor_y > 0 ? cursor_y - 1 : 0;
-        if (down & KEY_DOWN) cursor_y = cursor_y < 15 ? cursor_y + 1 : 15;
-        if (down & KEY_LEFT) cursor_x = cursor_x > 0 ? cursor_x - 1 : 0;
-        if (down & KEY_RIGHT) cursor_x = cursor_x < 15 ? cursor_x + 1 : 15;
-        if (down & KEY_L) selected_color = (selected_color + 3) % 4;
-        if (down & KEY_R) selected_color = (selected_color + 1) % 4;
-        if (down & KEY_A) pixels[cursor_y * SPRITE_WIDTH + cursor_x] = selected_color;
-        if (down & KEY_X) {
-            memset(pixels, 0, sizeof(pixels));
-            message = "Canvas cleared.";
-        }
-        if (down & KEY_Y) {
-            int result = save_sprite(project_path, pixels, saved_path, sizeof(saved_path));
-            if (result > 0) message = "PNG saved in the project's assets/sprites folder.";
-            else if (result == 0) message = "Name unavailable or file could not be saved.";
-            else message = "Save cancelled.";
-        }
-        if (held & KEY_TOUCH) {
-            touchPosition touch;
-            hidTouchRead(&touch);
-            if (touch.px >= GRID_LEFT &&
-                touch.px < GRID_LEFT + SPRITE_WIDTH * GRID_CELL_WIDTH &&
-                touch.py >= GRID_TOP &&
-                touch.py < GRID_TOP + SPRITE_HEIGHT * GRID_CELL_HEIGHT) {
-                cursor_x = (touch.px - GRID_LEFT) / GRID_CELL_WIDTH;
-                cursor_y = (touch.py - GRID_TOP) / GRID_CELL_HEIGHT;
-                pixels[cursor_y * SPRITE_WIDTH + cursor_x] = selected_color;
+
+        if (down & KEY_SELECT) {
+            preview_mode = false;
+            if (current_frame + 1 < frame_count) {
+                current_frame++;
+            } else if (frame_count < MAX_FRAMES) {
+                current_frame = frame_count++;
+                message = "New blank animation frame added.";
+            } else {
+                current_frame = 0;
             }
         }
-        draw_editor(top_console, bottom_console, pixels, cursor_x, cursor_y,
-                    selected_color, message);
+        if (down & KEY_START) {
+            if (frame_count > 1) {
+                preview_mode = !preview_mode;
+                preview_ticks = 0;
+            } else {
+                message = "Add a second frame before previewing.";
+            }
+        }
+
+        if (!preview_mode) {
+            if (down & KEY_UP) cursor_y = cursor_y > 0 ? cursor_y - 1 : 0;
+            if (down & KEY_DOWN) cursor_y = cursor_y < 15 ? cursor_y + 1 : 15;
+            if (down & KEY_LEFT) cursor_x = cursor_x > 0 ? cursor_x - 1 : 0;
+            if (down & KEY_RIGHT) cursor_x = cursor_x < 15 ? cursor_x + 1 : 15;
+            if (down & KEY_L) selected_color = (selected_color + 3) % 4;
+            if (down & KEY_R) selected_color = (selected_color + 1) % 4;
+            if (down & KEY_A) pixels[current_frame][cursor_y * SPRITE_WIDTH + cursor_x] = selected_color;
+            if (down & KEY_X) {
+                memset(pixels[current_frame], 0, sizeof(pixels[current_frame]));
+                message = "Current frame cleared.";
+            }
+            if (held & KEY_TOUCH) {
+                touchPosition touch;
+                hidTouchRead(&touch);
+                if (touch.px >= GRID_LEFT &&
+                    touch.px < GRID_LEFT + SPRITE_WIDTH * GRID_CELL_WIDTH &&
+                    touch.py >= GRID_TOP &&
+                    touch.py < GRID_TOP + SPRITE_HEIGHT * GRID_CELL_HEIGHT) {
+                    cursor_x = (touch.px - GRID_LEFT) / GRID_CELL_WIDTH;
+                    cursor_y = (touch.py - GRID_TOP) / GRID_CELL_HEIGHT;
+                    pixels[current_frame][cursor_y * SPRITE_WIDTH + cursor_x] = selected_color;
+                }
+            }
+        }
+
+        if (down & KEY_TOUCH) {
+            touchPosition touch;
+            hidTouchRead(&touch);
+            if (touch.py >= 160 && touch.py < 192) {
+                if (touch.px >= 8 && touch.px < 216) {
+                    int tapped_frame = (touch.px - 8) / 52;
+                    if (tapped_frame < frame_count) {
+                        current_frame = tapped_frame;
+                        preview_mode = false;
+                    } else if (tapped_frame == frame_count && frame_count < MAX_FRAMES) {
+                        current_frame = frame_count++;
+                        preview_mode = false;
+                    }
+                } else if (touch.px >= 264) {
+                    preview_mode = frame_count > 1 ? !preview_mode : false;
+                    preview_ticks = 0;
+                }
+            }
+        }
+
+        if (preview_mode && frame_count > 1) {
+            if (++preview_ticks >= 12) {
+                preview_ticks = 0;
+                current_frame = (current_frame + 1) % frame_count;
+            }
+        }
+
+        if (down & KEY_Y) {
+            int result = save_sprite(project_path, pixels, frame_count,
+                                     saved_path, sizeof(saved_path));
+            if (result > 0) message = "Animated sprite sheet and metadata saved.";
+            else if (result == 0) message = "Name unavailable or sprite could not be saved.";
+            else message = "Save cancelled.";
+        }
+
+        draw_editor(top_console, bottom_console, pixels, current_frame,
+                    frame_count, cursor_x, cursor_y, selected_color,
+                    preview_mode, message);
         gspWaitForVBlank();
     }
 }
