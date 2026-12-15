@@ -151,6 +151,7 @@ static int write_sprite_resource(const char *resource_path, const char *name,
         "  \"width\": %d, \"height\": 16,\n"
         "  \"canvasOriginX\": 0, \"canvasOriginY\": 0,\n"
         "  \"canvasWidth\": 16, \"canvasHeight\": 16,\n"
+        "  \"spriteMode\": \"8x16\",\n"
         "  \"boundsX\": 0, \"boundsY\": -8,\n"
         "  \"boundsWidth\": 16, \"boundsHeight\": 16,\n"
         "  \"animSpeed\": 15,\n  \"states\": [{\n"
@@ -340,6 +341,11 @@ void run_sprite_editor(const char *project_path,
                         current_frame = tapped_frame;
                         preview_mode = false;
                     } else if (tapped_frame == frame_count && frame_count < MAX_FRAMES) {
+                        current_frame = frame_count++;
+                        preview_mode = false;
+                    }
+                } else if (touch.px >= 216 && touch.px < 264) {
+                    if (frame_count < MAX_FRAMES) {
                         current_frame = frame_count++;
                         preview_mode = false;
                     }
