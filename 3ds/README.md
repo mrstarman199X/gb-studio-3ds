@@ -26,7 +26,7 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 
 ## Not connected yet
 
-Sprite editing, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device conversion/import workflow still need to be ported. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into an editor.
+Animation/frame management, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device build workflow still need to be ported. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into an editor.
 
 ## Porting rules
 

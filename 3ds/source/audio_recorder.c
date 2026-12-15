@@ -63,7 +63,7 @@ static bool save_recording(const char *project_path, const u8 *audio_buffer,
         return false;
     }
 
-    char path[128];
+    char path[512];
     for (unsigned int i = 1; i <= 99; i++) {
         snprintf(path, sizeof(path), "%s/sound_effect_%02u.wav",
                  output_directory, i);
@@ -134,7 +134,7 @@ void run_audio_recorder(const char *project_path,
     bool csnd_ready = false;
     bool recording = false;
     const char *message = "Hold A to record. Release A to stop.";
-    char saved_path[128] = "";
+    char saved_path[512] = "";
 
     if (!mic_buffer || !audio_buffer) {
         message = "Not enough memory for the recorder.";

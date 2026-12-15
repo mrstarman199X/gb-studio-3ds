@@ -198,6 +198,7 @@ static void inspect_selected_project(PrintConsole *top_console,
     printf("\x1b[17;1HB: return to project list");
     printf("\x1b[19;1HX: open 16x16 sprite editor");
     printf("\x1b[21;1HY: record sound effect into this project");
+    printf("\x1b[21;1HY: record sound effect into this project");
     browser_message = "Project metadata inspected.";
 }
 
