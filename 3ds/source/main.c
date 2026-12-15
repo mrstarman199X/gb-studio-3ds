@@ -27,7 +27,7 @@ static void draw_top_screen(void) {
     printf("\x1b[7;1Hproject data and compiler components.");
     printf("\x1b[10;1HTarget: Old / Original Nintendo 3DS");
     printf("\x1b[12;1HArt and music remain human-created.");
-    printf("\x1b[13;1HNo AI code or models are included.");
+    printf("\x1b[13;1HNo AI content or runtime in exported games.");
 }
 
 static void draw_bottom_screen(void) {

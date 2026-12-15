@@ -30,4 +30,5 @@ Project browsing, sprite editing, the complete GB Studio renderer/editor, the or
 - Preserve and adapt original GB Studio code and data formats wherever technically practical.
 - Target the original/Old 3DS, not only New 3DS.
 - Export standard Game Boy ROMs for supported project features.
-- No AI-generated art or music, and no AI models, inference, or generated code in artwork, audio, or exported ROMs. Deterministic conversion and compression are permitted.
+- Game art and music must be human-created or manually imported; do not use AI-generated content.
+- Exported ROMs must contain no AI models, inference, or AI-generated code. Deterministic conversion, palette reduction, and compression are permitted.

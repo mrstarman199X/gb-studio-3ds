@@ -9,6 +9,9 @@ TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
 TARGET := gb-studio-3ds
+APP_TITLE := GB Studio
+APP_DESCRIPTION := On-device Game Boy creator
+APP_AUTHOR := GB Studio contributors
 BUILD := build
 SOURCES := source
 DATA := data
