@@ -52,12 +52,12 @@ static void select_item(void) {
             notice = "Project browser closed.";
             break;
         case 1:
-            run_project_browser(&top_console, &bottom_console);
-            notice = "Choose a project, inspect it, then press X for sprites.";
+            run_project_browser_mode(&top_console, &bottom_console, 1);
+            notice = "Sprite editor closed.";
             break;
         case 2:
-            run_project_browser(&top_console, &bottom_console);
-            notice = "Choose a project, inspect it, then press Y for recording.";
+            run_project_browser_mode(&top_console, &bottom_console, 2);
+            notice = "Sound recorder closed.";
             break;
         case 3:
             notice = "ROM export is not implemented yet; no .gb is generated.";

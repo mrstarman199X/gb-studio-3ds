@@ -4,5 +4,6 @@
 #include <3ds.h>
 
 void run_project_browser(PrintConsole *top_console, PrintConsole *bottom_console);
+void run_project_browser_mode(PrintConsole *top_console, PrintConsole *bottom_console, int launch_mode);
 
 #endif

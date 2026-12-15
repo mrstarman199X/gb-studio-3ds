@@ -24,7 +24,8 @@ An existing project is recognized when it is in its own folder and contains a ma
 
 ### Controls
 
-- Project list: D-pad to select, **A** to inspect, **X** to create a blank project, **Y** to refresh.
+- Projects: D-pad to select, **A** to inspect, **X** to create a blank project, **Y** to refresh.
+- Sprite editor and sound recorder menu entries: choose a project with **A** or touch; the selected tool opens directly.
 - Project details: **X** opens the sprite editor; **Y** opens the microphone recorder.
 - Sprite editor: D-pad or touch to draw, **A** to place a pixel, **L/R** to change shade, **SELECT** to add/select frames, **START** to preview the loop, **X** to clear the current frame, **Y** to save PNG plus `.gbsres`.
 - Sound recorder: hold **A** to record and release to stop; **L/R** adjust trim start, **Up/Down** adjust trim end, **SELECT** resets the trim, **X** previews, **Y** exports the WAV.

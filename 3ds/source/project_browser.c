@@ -198,7 +198,6 @@ static void inspect_selected_project(PrintConsole *top_console,
     printf("\x1b[17;1HB: return to project list");
     printf("\x1b[19;1HX: open 16x16 sprite editor");
     printf("\x1b[21;1HY: record sound effect into this project");
-    printf("\x1b[21;1HY: record sound effect into this project");
     browser_message = "Project metadata inspected.";
 }
 
@@ -358,8 +357,9 @@ static void create_project_from_template(void) {
     browser_message = "Blank GB Studio project created on the SD card.";
 }
 
-void run_project_browser(PrintConsole *top_console,
-                         PrintConsole *bottom_console) {
+void run_project_browser_mode(PrintConsole *top_console,
+                              PrintConsole *bottom_console,
+                              int launch_mode) {
     scan_projects();
     bool inspecting = false;
 
@@ -408,8 +408,19 @@ void run_project_browser(PrintConsole *top_console,
                 browser_message = "Project list refreshed.";
             }
             if ((down & KEY_A) && project_count > 0) {
-                inspect_selected_project(top_console, bottom_console);
-                inspecting = true;
+                char project_path[PROJECT_PATH_LENGTH];
+                snprintf(project_path, sizeof(project_path), "%s/%s",
+                         PROJECTS_PATH, projects[selected_project].folder);
+                if (launch_mode == 1) {
+                    run_sprite_editor(project_path, top_console, bottom_console);
+                    browser_message = "Sprite editor closed.";
+                } else if (launch_mode == 2) {
+                    run_audio_recorder(project_path, top_console, bottom_console);
+                    browser_message = "Sound recorder closed.";
+                } else {
+                    inspect_selected_project(top_console, bottom_console);
+                    inspecting = true;
+                }
             }
             if (down & KEY_TOUCH) {
                 touchPosition touch;
@@ -421,8 +432,22 @@ void run_project_browser(PrintConsole *top_console,
                     int tapped = page_start + row;
                     if (tapped < project_count) {
                         selected_project = tapped;
-                        inspect_selected_project(top_console, bottom_console);
-                        inspecting = true;
+                        if (launch_mode == 1) {
+                            char project_path[PROJECT_PATH_LENGTH];
+                            snprintf(project_path, sizeof(project_path), "%s/%s",
+                                     PROJECTS_PATH, projects[selected_project].folder);
+                            run_sprite_editor(project_path, top_console, bottom_console);
+                            browser_message = "Sprite editor closed.";
+                        } else if (launch_mode == 2) {
+                            char project_path[PROJECT_PATH_LENGTH];
+                            snprintf(project_path, sizeof(project_path), "%s/%s",
+                                     PROJECTS_PATH, projects[selected_project].folder);
+                            run_audio_recorder(project_path, top_console, bottom_console);
+                            browser_message = "Sound recorder closed.";
+                        } else {
+                            inspect_selected_project(top_console, bottom_console);
+                            inspecting = true;
+                        }
                     }
                 }
             }
@@ -465,4 +490,9 @@ void run_project_browser(PrintConsole *top_console,
 
         gspWaitForVBlank();
     }
+}
+
+void run_project_browser(PrintConsole *top_console,
+                         PrintConsole *bottom_console) {
+    run_project_browser_mode(top_console, bottom_console, 0);
 }
