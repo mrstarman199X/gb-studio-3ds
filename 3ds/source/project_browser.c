@@ -24,7 +24,7 @@ typedef struct {
 static ProjectEntry projects[MAX_PROJECTS];
 static int project_count = 0;
 static int selected_project = 0;
-static const char *browser_message = "A: inspect   Y: refresh   B: back";
+static const char *browser_message = "A: inspect   X: new project   Y: refresh";
 
 static int compare_projects(const void *left, const void *right) {
     const ProjectEntry *a = (const ProjectEntry *)left;
@@ -440,8 +440,8 @@ void run_project_browser(PrintConsole *top_console,
                        projects[index].folder);
             }
             printf("\x1b[21;1H%s", browser_message);
-            printf("\x1b[23;1HD-pad: move  A: inspect  Y: refresh");
-            printf("\x1b[24;1HB: back  Touch: inspect");
+            printf("\x1b[23;1HD-pad: move  A: inspect  X: new project");
+            printf("\x1b[24;1HB: back  Y: refresh  Touch: inspect");
         }
 
         gspWaitForVBlank();
