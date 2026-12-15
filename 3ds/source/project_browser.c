@@ -2,7 +2,9 @@
 
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #define PROJECTS_PATH "sdmc:/3ds/gb-studio/projects"
@@ -233,8 +235,8 @@ void run_project_browser(PrintConsole *top_console,
                 hidTouchRead(&touch);
                 int page_start =
                     (selected_project / PROJECTS_PER_PAGE) * PROJECTS_PER_PAGE;
-                if (touch.py >= 40 && touch.py < 40 + PROJECTS_PER_PAGE * 22) {
-                    int row = (touch.py - 40) / 22;
+                if (touch.py >= 24 && touch.py < 24 + PROJECTS_PER_PAGE * 16) {
+                    int row = (touch.py - 24) / 16;
                     int tapped = page_start + row;
                     if (tapped < project_count) {
                         selected_project = tapped;

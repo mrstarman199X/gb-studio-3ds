@@ -98,7 +98,8 @@ static bool save_recording(const u8 *audio_buffer, u32 audio_size,
                 fputc(converted, file);
             }
 
-            bool ok = !ferror(file) && fclose(file) == 0;
+            bool ok = !ferror(file);
+            if (fclose(file) != 0) ok = false;
             if (!ok) {
                 return false;
             }
