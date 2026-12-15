@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SPRITE_WIDTH 16
@@ -107,6 +108,87 @@ static int save_sprite_png(const char *filename,
     return ok;
 }
 
+
+static void generate_uuid(char output[37]) {
+    static u32 counter = 1;
+    u32 now = (u32)time(NULL);
+    u32 value = counter++;
+    snprintf(output, 37, "%08lx-%04x-4%03x-8%03x-%04x%08lx",
+             (unsigned long)now, (unsigned int)(value & 0xffff),
+             (unsigned int)((value * 13u) & 0xfff),
+             (unsigned int)(((value * 7u) & 0x3ff) | 0x800),
+             (unsigned int)(value & 0xffff),
+             (unsigned long)(now ^ value));
+}
+
+static int write_sprite_resource(const char *resource_path,
+                                 const char *name, const char *filename) {
+    char sprite_id[37], state_id[37];
+    generate_uuid(sprite_id);
+    generate_uuid(state_id);
+    char symbol[64] = "sprite_";
+    size_t symbol_length = 7;
+    for (size_t i = 0; name[i] && symbol_length < sizeof(symbol) - 1; i++) {
+        unsigned char ch = (unsigned char)name[i];
+        symbol[symbol_length++] = isalnum(ch) ? (char)tolower(ch) : '_';
+    }
+    symbol[symbol_length] = '\0';
+
+    FILE *file = fopen(resource_path, "wb");
+    if (!file) return 0;
+    fprintf(file,
+        "{\n"
+        "  \"_resourceType\": \"sprite\",\n"
+        "  \"id\": \"%s\",\n"
+        "  \"name\": \"%s\",\n"
+        "  \"symbol\": \"%s\",\n"
+        "  \"filename\": \"%s\",\n"
+        "  \"numTiles\": 2,\n"
+        "  \"checksum\": \"\",\n"
+        "  \"width\": 16, \"height\": 16,\n"
+        "  \"canvasOriginX\": 0, \"canvasOriginY\": 0,\n"
+        "  \"canvasWidth\": 16, \"canvasHeight\": 16,\n"
+        "  \"boundsX\": 0, \"boundsY\": -8,\n"
+        "  \"boundsWidth\": 16, \"boundsHeight\": 16,\n"
+        "  \"animSpeed\": 15,\n"
+        "  \"states\": [{\n"
+        "    \"id\": \"%s\", \"name\": \"\",\n"
+        "    \"animationType\": \"fixed\", \"flipLeft\": false,\n"
+        "    \"animations\": [\n",
+        sprite_id, name, symbol, filename, state_id);
+
+    for (int animation = 0; animation < 8; animation++) {
+        char animation_id[37], frame_id[37];
+        generate_uuid(animation_id);
+        generate_uuid(frame_id);
+        fprintf(file,
+            "      { \"id\": \"%s\", \"frames\": [{\n"
+            "        \"id\": \"%s\", \"tiles\": [",
+            animation_id, frame_id);
+        if (animation == 0) {
+            char tile_left_id[37], tile_right_id[37];
+            generate_uuid(tile_left_id);
+            generate_uuid(tile_right_id);
+            fprintf(file,
+                "{\"id\":\"%s\",\"x\":0,\"y\":0,\"sliceX\":0,"
+                "\"sliceY\":0,\"flipX\":false,\"flipY\":false,"
+                "\"palette\":0,\"paletteIndex\":0,\"objPalette\":\"OBP0\","
+                "\"priority\":false},"
+                "{\"id\":\"%s\",\"x\":8,\"y\":0,\"sliceX\":8,"
+                "\"sliceY\":0,\"flipX\":false,\"flipY\":false,"
+                "\"palette\":0,\"paletteIndex\":0,\"objPalette\":\"OBP0\","
+                "\"priority\":false}",
+                tile_left_id, tile_right_id);
+        }
+        fprintf(file, "]}]}%s\n", animation == 7 ? "" : ",");
+    }
+    fprintf(file, "    ]\n  }]\n}\n");
+    int ok = !ferror(file);
+    if (fclose(file) != 0) ok = 0;
+    if (!ok) remove(resource_path);
+    return ok;
+}
+
 static int save_sprite(const char *project_path,
                        const unsigned char pixels[SPRITE_WIDTH * SPRITE_HEIGHT],
                        char *saved_path, size_t saved_path_size) {
@@ -135,6 +217,14 @@ static int save_sprite(const char *project_path,
     snprintf(filename, sizeof(filename), "%s/%s.png", sprites_path, name);
     if (access(filename, F_OK) == 0) return 0;
     if (!save_sprite_png(filename, pixels)) return 0;
+    char resource_path[416];
+    snprintf(resource_path, sizeof(resource_path), "%s.gbsres", filename);
+    char asset_filename[80];
+    snprintf(asset_filename, sizeof(asset_filename), "%s.png", name);
+    if (!write_sprite_resource(resource_path, name, asset_filename)) {
+        remove(filename);
+        return 0;
+    }
     snprintf(saved_path, saved_path_size, "%s", filename);
     return 1;
 }
