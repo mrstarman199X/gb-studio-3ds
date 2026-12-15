@@ -18,6 +18,7 @@ DATA := data
 INCLUDES := include
 GRAPHICS := gfx
 GFXBUILD := $(BUILD)
+ROMFS := romfs
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -g -Wall -Wextra -O2 -mword-relocations -ffunction-sections $(ARCH)
@@ -55,6 +56,10 @@ export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 	$(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 export _3DSXDEPS := $(if $(NO_SMDH),,$(OUTPUT).smdh)
+
+ifneq ($(ROMFS),)
+\texport _3DSXFLAGS += --romfs=$(CURDIR)/$(ROMFS)
+endif
 
 ifeq ($(strip $(ICON)),)
 	icons := $(wildcard *.png)

@@ -1,11 +1,14 @@
 #include "project_browser.h"
 
 #include <dirent.h>
+#include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define PROJECTS_PATH "sdmc:/3ds/gb-studio/projects"
 #define MAX_PROJECTS 64
@@ -194,6 +197,162 @@ static void inspect_selected_project(PrintConsole *top_console,
     browser_message = "Project metadata inspected.";
 }
 
+static void remove_tree(const char *path) {
+    DIR *directory = opendir(path);
+    if (!directory) {
+        remove(path);
+        return;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        char child_path[PROJECT_PATH_LENGTH];
+        struct stat info;
+        snprintf(child_path, sizeof(child_path), "%s/%s", path, entry->d_name);
+        if (stat(child_path, &info) != 0) continue;
+        if (S_ISDIR(info.st_mode)) remove_tree(child_path);
+        else remove(child_path);
+    }
+    closedir(directory);
+    rmdir(path);
+}
+
+static int copy_tree(const char *source, const char *destination) {
+    if (mkdir(destination, 0777) != 0 && errno != EEXIST) return 0;
+    DIR *directory = opendir(source);
+    if (!directory) return 0;
+
+    int ok = 1;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL && ok) {
+        if (strcmp(entry->d_name, ".") == 0 ||
+            strcmp(entry->d_name, "..") == 0) continue;
+
+        char source_path[PROJECT_PATH_LENGTH];
+        char destination_path[PROJECT_PATH_LENGTH];
+        struct stat info;
+        snprintf(source_path, sizeof(source_path), "%s/%s", source,
+                 entry->d_name);
+        snprintf(destination_path, sizeof(destination_path), "%s/%s",
+                 destination, entry->d_name);
+        if (stat(source_path, &info) != 0) {
+            ok = 0;
+        } else if (S_ISDIR(info.st_mode)) {
+            ok = copy_tree(source_path, destination_path);
+        } else if (S_ISREG(info.st_mode)) {
+            FILE *input = fopen(source_path, "rb");
+            FILE *output = fopen(destination_path, "wb");
+            if (!input || !output) {
+                if (input) fclose(input);
+                if (output) fclose(output);
+                ok = 0;
+                continue;
+            }
+            unsigned char buffer[4096];
+            size_t bytes;
+            while ((bytes = fread(buffer, 1, sizeof(buffer), input)) > 0) {
+                if (fwrite(buffer, 1, bytes, output) != bytes) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ferror(input)) ok = 0;
+            if (fclose(input) != 0) ok = 0;
+            if (fclose(output) != 0) ok = 0;
+        }
+    }
+    closedir(directory);
+    return ok;
+}
+
+static void create_project_from_template(void) {
+    char name[PROJECT_NAME_LENGTH] = "";
+    static SwkbdState keyboard;
+    swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, PROJECT_NAME_LENGTH - 1);
+    swkbdSetHintText(&keyboard, "Enter a project name");
+    swkbdSetValidation(&keyboard, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    if (swkbdInputText(&keyboard, name, sizeof(name)) == SWKBD_BUTTON_NONE) {
+        browser_message = "Project creation cancelled.";
+        return;
+    }
+
+    size_t length = strlen(name);
+    for (size_t i = 0; i < length; i++) {
+        unsigned char ch = (unsigned char)name[i];
+        if (!(isalnum(ch) || ch == ' ' || ch == '-' || ch == '_')) {
+            name[i] = '_';
+        }
+    }
+    while (name[0] == ' ') memmove(name, name + 1, strlen(name));
+    length = strlen(name);
+    while (length > 0 && name[length - 1] == ' ') name[--length] = '\0';
+    if (length == 0) {
+        browser_message = "Enter a valid project name.";
+        return;
+    }
+
+    char destination[PROJECT_PATH_LENGTH];
+    char temporary[PROJECT_PATH_LENGTH];
+    snprintf(destination, sizeof(destination), "%s/%s", PROJECTS_PATH, name);
+    snprintf(temporary, sizeof(temporary), "%s/.creating_%s",
+             PROJECTS_PATH, name);
+    if (access(destination, F_OK) == 0) {
+        browser_message = "A project with that name already exists.";
+        return;
+    }
+    if (access(temporary, F_OK) == 0) remove_tree(temporary);
+
+    if (R_FAILED(romfsInit())) {
+        browser_message = "Embedded blank project template is unavailable.";
+        return;
+    }
+    int copied = copy_tree("romfs:/templates/blank", temporary);
+    romfsExit();
+    if (!copied) {
+        remove_tree(temporary);
+        browser_message = "Could not copy the blank project template.";
+        return;
+    }
+
+    char metadata_path[PROJECT_PATH_LENGTH];
+    char final_project_file[PROJECT_PATH_LENGTH];
+    snprintf(metadata_path, sizeof(metadata_path), "%s/project.gbsproj",
+             temporary);
+    snprintf(final_project_file, sizeof(final_project_file), "%s/%s.gbsproj",
+             temporary, name);
+    FILE *metadata = fopen(metadata_path, "wb");
+    if (!metadata) {
+        remove_tree(temporary);
+        browser_message = "Could not write project metadata.";
+        return;
+    }
+    fprintf(metadata,
+            "{\n  \"_resourceType\": \"project\",\n"
+            "  \"name\": \"%s\",\n"
+            "  \"author\": \"Nintendo 3DS\",\n"
+            "  \"notes\": \"\",\n"
+            "  \"_version\": \"4.2.0\",\n"
+            "  \"_release\": \"10\"\n}\n",
+            name);
+    int metadata_ok = !ferror(metadata);
+    if (fclose(metadata) != 0) metadata_ok = 0;
+    if (!metadata_ok || rename(metadata_path, final_project_file) != 0 ||
+        rename(temporary, destination) != 0) {
+        remove_tree(temporary);
+        browser_message = "Could not finish creating the project.";
+        return;
+    }
+
+    scan_projects();
+    for (int i = 0; i < project_count; i++) {
+        if (strcmp(projects[i].folder, name) == 0) {
+            selected_project = i;
+            break;
+        }
+    }
+    browser_message = "Blank GB Studio project created on the SD card.";
+}
+
 void run_project_browser(PrintConsole *top_console,
                          PrintConsole *bottom_console) {
     scan_projects();
@@ -221,6 +380,9 @@ void run_project_browser(PrintConsole *top_console,
             }
             if ((down & KEY_DOWN) && project_count > 0) {
                 selected_project = (selected_project + 1) % project_count;
+            }
+            if (down & KEY_X) {
+                create_project_from_template();
             }
             if (down & KEY_Y) {
                 scan_projects();
