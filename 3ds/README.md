@@ -15,7 +15,7 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 
 ## Working now
 
-- Native application startup and separate top/bottom screen UI.
+- Native application startup and separate top/bottom screen UI, using the original GB Studio 48×48 icon.
 - D-pad, buttons, and touchscreen menu navigation.
 - SD-card project browser that finds standard GB Studio project folders, reads their `.gbsproj` metadata, and counts common resource/asset files.
 - Blank-project creation from the original GB Studio blank template embedded in the homebrew RomFS; it writes a normal named `.gbsproj` project folder to the SD card.
