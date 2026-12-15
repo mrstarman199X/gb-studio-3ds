@@ -1,5 +1,5 @@
 # Native Nintendo 3DS application target.
-# Requires devkitARM + libctru (the 3ds-dev devkitPro package).
+# Requires devkitARM + libctru (the devkitPro 3ds-dev package).
 
 TARGET := gb-studio-3ds
 BUILD := build
@@ -12,9 +12,8 @@ APP_AUTHOR := GB Studio
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
-CFLAGS := -g -Wall -Wextra -O2 -mword-relocations -ffunction-sections -fdata-sections \
-	$(ARCH) $(INCLUDE) -D__3DS__
-CFLAGS += $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir))
+CFLAGS := -g -Wall -Wextra -O2 -mword-relocations -ffunction-sections -fdata-sections $(ARCH)
+CFLAGS += -D__3DS__
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS := $(ARCH)
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections
@@ -28,10 +27,14 @@ export DEPSDIR := $(CURDIR)/$(BUILD)
 CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
-export OFILES := $(addsuffix .o,$(BINFILES) $(捨))
 export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
-export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
-	-I$(CURDIR)/$(BUILD)
+export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) -I$(CURDIR)/$(BUILD)
+export CFLAGS
+export CXXFLAGS
+export ASFLAGS
+export LDFLAGS
+export LIBS
+
 .PHONY: all clean
 all: $(BUILD)
 
