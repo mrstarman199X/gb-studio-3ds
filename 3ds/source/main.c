@@ -1,6 +1,7 @@
 #include <3ds.h>
 #include <stdio.h>
 #include "audio_recorder.h"
+#include "project_browser.h"
 
 #define MENU_COUNT 5
 
@@ -47,7 +48,8 @@ static void draw_bottom_screen(void) {
 static void select_item(void) {
     switch (selected_item) {
         case 0:
-            notice = "Project browsing is the next integration step.";
+            run_project_browser(&top_console, &bottom_console);
+            notice = "Project browser closed.";
             break;
         case 1:
             notice = "Sprite editor is not connected yet.";

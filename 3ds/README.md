@@ -17,13 +17,14 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 
 - Native application startup and separate top/bottom screen UI.
 - D-pad, buttons, and touchscreen menu navigation.
+- SD-card project browser that finds standard GB Studio project folders, reads their `.gbsproj` metadata, and counts common resource/asset files.
 - A 3DS microphone recorder using libctru's MIC service.
 - Captured audio preview through CSND.
 - WAV export to `sdmc:/3ds/gb-studio/recordings/` as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes the captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler, ready to import as a sound effect.
 
 ## Not connected yet
 
-Project browsing, sprite editing, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device conversion/import workflow still need to be ported. The recorder is a real standalone 3DS feature, not yet an editor-integrated sound-effect panel.
+Sprite editing, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device conversion/import workflow still need to be ported. The project browser currently inspects metadata and resource counts; it does not yet load a project into an editor.
 
 ## Porting rules
 

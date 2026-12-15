@@ -1,0 +1,285 @@
+#include "project_browser.h"
+
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define PROJECTS_PATH "sdmc:/3ds/gb-studio/projects"
+#define MAX_PROJECTS 64
+#define PROJECT_NAME_LENGTH 96
+#define PROJECT_PATH_LENGTH 320
+#define PROJECTS_PER_PAGE 8
+
+typedef struct {
+    char folder[PROJECT_NAME_LENGTH];
+    char project_file[PROJECT_PATH_LENGTH];
+} ProjectEntry;
+
+static ProjectEntry projects[MAX_PROJECTS];
+static int project_count = 0;
+static int selected_project = 0;
+static const char *browser_message = "A: inspect   Y: refresh   B: back";
+
+static int compare_projects(const void *left, const void *right) {
+    const ProjectEntry *a = (const ProjectEntry *)left;
+    const ProjectEntry *b = (const ProjectEntry *)right;
+    return strcasecmp(a->folder, b->folder);
+}
+
+static int has_suffix(const char *name, const char *suffix) {
+    size_t name_length = strlen(name);
+    size_t suffix_length = strlen(suffix);
+    if (name_length < suffix_length) return 0;
+    return strcasecmp(name + name_length - suffix_length, suffix) == 0;
+}
+
+static int scan_projects(void) {
+    project_count = 0;
+    mkdir("sdmc:/3ds", 0777);
+    mkdir("sdmc:/3ds/gb-studio", 0777);
+    mkdir(PROJECTS_PATH, 0777);
+
+    DIR *directory = opendir(PROJECTS_PATH);
+    if (!directory) return 0;
+
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL &&
+           project_count < MAX_PROJECTS) {
+        if (entry->d_name[0] == '.') continue;
+
+        char folder_path[PROJECT_PATH_LENGTH];
+        char project_file[PROJECT_PATH_LENGTH];
+        struct stat info;
+
+        snprintf(folder_path, sizeof(folder_path), "%s/%s",
+                 PROJECTS_PATH, entry->d_name);
+        if (stat(folder_path, &info) != 0 || !S_ISDIR(info.st_mode)) {
+            continue;
+        }
+
+        snprintf(project_file, sizeof(project_file), "%s/%s.gbsproj",
+                 folder_path, entry->d_name);
+        if (stat(project_file, &info) != 0 || !S_ISREG(info.st_mode)) {
+            continue;
+        }
+
+        snprintf(projects[project_count].folder,
+                 sizeof(projects[project_count].folder), "%s", entry->d_name);
+        snprintf(projects[project_count].project_file,
+                 sizeof(projects[project_count].project_file), "%s",
+                 project_file);
+        project_count++;
+    }
+    closedir(directory);
+    qsort(projects, project_count, sizeof(ProjectEntry), compare_projects);
+    if (selected_project >= project_count) {
+        selected_project = project_count > 0 ? project_count - 1 : 0;
+    }
+    return project_count;
+}
+
+static void read_json_string(const char *json, const char *key,
+                             char *output, size_t output_size) {
+    char search[48];
+    snprintf(search, sizeof(search), "\"%s\"", key);
+    const char *cursor = strstr(json, search);
+    if (!cursor) return;
+    cursor = strchr(cursor, ':');
+    if (!cursor) return;
+    cursor++;
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' ||
+           *cursor == '\r') cursor++;
+    if (*cursor != '"') return;
+    cursor++;
+
+    size_t written = 0;
+    while (*cursor && *cursor != '"' && written + 1 < output_size) {
+        if (*cursor == '\\' && cursor[1]) cursor++;
+        output[written++] = *cursor++;
+    }
+    output[written] = '\0';
+}
+
+static int count_files_with_suffix(const char *path, const char *suffix,
+                                   int depth) {
+    if (depth > 5) return 0;
+    DIR *directory = opendir(path);
+    if (!directory) return 0;
+
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        char child_path[PROJECT_PATH_LENGTH];
+        struct stat info;
+        snprintf(child_path, sizeof(child_path), "%s/%s", path, entry->d_name);
+        if (stat(child_path, &info) != 0) continue;
+        if (S_ISDIR(info.st_mode)) {
+            count += count_files_with_suffix(child_path, suffix, depth + 1);
+        } else if (S_ISREG(info.st_mode) &&
+                   has_suffix(entry->d_name, suffix)) {
+            count++;
+        }
+    }
+    closedir(directory);
+    return count;
+}
+
+static void inspect_selected_project(PrintConsole *top_console,
+                                     PrintConsole *bottom_console) {
+    if (project_count == 0) return;
+
+    const ProjectEntry *project = &projects[selected_project];
+    FILE *file = fopen(project->project_file, "rb");
+    if (!file) {
+        browser_message = "Could not open this project's metadata file.";
+        return;
+    }
+
+    char json[8192];
+    size_t bytes = fread(json, 1, sizeof(json) - 1, file);
+    json[bytes] = '\0';
+    fclose(file);
+
+    char name[PROJECT_NAME_LENGTH] = "Unknown";
+    char author[PROJECT_NAME_LENGTH] = "Unknown";
+    char version[32] = "Unknown";
+    read_json_string(json, "name", name, sizeof(name));
+    read_json_string(json, "author", author, sizeof(author));
+    read_json_string(json, "_version", version, sizeof(version));
+
+    char project_path[PROJECT_PATH_LENGTH];
+    snprintf(project_path, sizeof(project_path), "%s/%s",
+             PROJECTS_PATH, project->folder);
+    char path[PROJECT_PATH_LENGTH];
+
+    snprintf(path, sizeof(path), "%s/project", project_path);
+    int resources = count_files_with_suffix(path, ".gbsres", 0);
+    snprintf(path, sizeof(path), "%s/assets/sprites", project_path);
+    int sprites = count_files_with_suffix(path, ".png", 0);
+    snprintf(path, sizeof(path), "%s/assets/backgrounds", project_path);
+    int backgrounds = count_files_with_suffix(path, ".png", 0);
+    snprintf(path, sizeof(path), "%s/assets/sounds", project_path);
+    int sounds = count_files_with_suffix(path, ".wav", 0);
+    snprintf(path, sizeof(path), "%s/assets/music", project_path);
+    int music = count_files_with_suffix(path, ".uge", 0) +
+                count_files_with_suffix(path, ".mod", 0);
+
+    consoleSelect(top_console);
+    consoleClear();
+    printf("\x1b[1;1HGB STUDIO - PROJECT DETAILS");
+    printf("\x1b[3;1HName: %s", name);
+    printf("\x1b[5;1HAuthor: %s", author);
+    printf("\x1b[7;1HProject version: %s", version);
+    printf("\x1b[10;1HResources: %d", resources);
+    printf("\x1b[11;1HSprites: %d", sprites);
+    printf("\x1b[12;1HBackgrounds: %d", backgrounds);
+    printf("\x1b[13;1HSound WAVs: %d", sounds);
+    printf("\x1b[14;1HMusic tracks: %d", music);
+    printf("\x1b[17;1HProject folder:");
+    printf("\x1b[18;1H%s", project_path);
+
+    consoleSelect(bottom_console);
+    consoleClear();
+    printf("\x1b[1;1HPROJECT METADATA READ");
+    printf("\x1b[4;1H%s", project->folder);
+    printf("\x1b[7;1HThis confirms the GB Studio project");
+    printf("\x1b[8;1Hand its resource folders are readable.");
+    printf("\x1b[11;1HThe full editor/renderer is not");
+    printf("\x1b[12;1Hconnected to this native screen yet.");
+    printf("\x1b[17;1HB: return to project list");
+    browser_message = "Project metadata inspected.";
+}
+
+void run_project_browser(PrintConsole *top_console,
+                         PrintConsole *bottom_console) {
+    scan_projects();
+    bool inspecting = false;
+
+    while (aptMainLoop()) {
+        hidScanInput();
+        u32 down = hidKeysDown();
+
+        if (down & KEY_B) {
+            if (inspecting) {
+                inspecting = false;
+            } else {
+                break;
+            }
+        }
+        if (inspecting) {
+            if (down & KEY_A) {
+                inspecting = false;
+            }
+        } else {
+            if ((down & KEY_UP) && project_count > 0) {
+                selected_project =
+                    (selected_project + project_count - 1) % project_count;
+            }
+            if ((down & KEY_DOWN) && project_count > 0) {
+                selected_project = (selected_project + 1) % project_count;
+            }
+            if (down & KEY_Y) {
+                scan_projects();
+                browser_message = "Project list refreshed.";
+            }
+            if ((down & KEY_A) && project_count > 0) {
+                inspect_selected_project(top_console, bottom_console);
+                inspecting = true;
+            }
+            if (down & KEY_TOUCH) {
+                touchPosition touch;
+                hidTouchRead(&touch);
+                int page_start =
+                    (selected_project / PROJECTS_PER_PAGE) * PROJECTS_PER_PAGE;
+                if (touch.py >= 40 && touch.py < 40 + PROJECTS_PER_PAGE * 22) {
+                    int row = (touch.py - 40) / 22;
+                    int tapped = page_start + row;
+                    if (tapped < project_count) {
+                        selected_project = tapped;
+                        inspect_selected_project(top_console, bottom_console);
+                        inspecting = true;
+                    }
+                }
+            }
+        }
+
+        if (!inspecting) {
+            consoleSelect(top_console);
+            consoleClear();
+            printf("\x1b[1;1HGB STUDIO - PROJECT BROWSER");
+            printf("\x1b[3;1HLocation: SD card");
+            printf("\x1b[4;1H/3ds/gb-studio/projects");
+            if (project_count > 0) {
+                const ProjectEntry *selected = &projects[selected_project];
+                printf("\x1b[7;1HSelected:");
+                printf("\x1b[8;1H%s", selected->folder);
+                printf("\x1b[10;1HProject file:");
+                printf("\x1b[11;1H%s.gbsproj", selected->folder);
+            } else {
+                printf("\x1b[7;1HNo projects found.");
+                printf("\x1b[9;1HCreate or copy a GB Studio project folder");
+                printf("\x1b[10;1Hto the projects directory on the SD card.");
+            }
+
+            consoleSelect(bottom_console);
+            consoleClear();
+            printf("\x1b[1;1HPROJECTS  (%d)", project_count);
+            int page_start =
+                (selected_project / PROJECTS_PER_PAGE) * PROJECTS_PER_PAGE;
+            for (int row = 0; row < PROJECTS_PER_PAGE; row++) {
+                int index = page_start + row;
+                if (index >= project_count) break;
+                printf("\x1b[%d;2H%s %s", 3 + row * 2,
+                       index == selected_project ? ">" : " ",
+                       projects[index].folder);
+            }
+            printf("\x1b[21;1H%s", browser_message);
+            printf("\x1b[23;1HD-pad: move  A: inspect  Y: refresh");
+            printf("\x1b[24;1HB: back  Touch: inspect");
+        }
+
+        gspWaitForVBlank();
+    }
+}
