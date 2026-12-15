@@ -207,8 +207,8 @@ void run_audio_recorder(PrintConsole *top_console,
         consoleClear();
         printf("\x1b[1;1HGB STUDIO - SOUND RECORDER");
         printf("\x1b[3;1H3DS microphone input");
-        printf("\x1b[5;1HFormat: 16-bit mono PCM, 16360 Hz");
-        printf("\x1b[7;1HMaximum capture: about 32 seconds");
+        printf("\x1b[5;1HExport: 8-bit mono WAV at 8000 Hz");
+        printf("\x1b[7;1HResampled and quantized for GB Studio");
         printf("\x1b[9;1HRecorded: %lu bytes", (unsigned long)audio_size);
         if (saved_path[0]) {
             printf("\x1b[11;1H%s", saved_path);
@@ -219,7 +219,7 @@ void run_audio_recorder(PrintConsole *top_console,
         printf("\x1b[1;1HSOUND RECORDER");
         printf("\x1b[3;1HHold A: record");
         printf("\x1b[5;1HRelease A: stop recording");
-        printf("\x1b[7;1HX: preview   Y: save WAV");
+        printf("\x1b[7;1HX: preview   Y: export GB WAV");
         printf("\x1b[9;1HB: return to main menu");
         printf("\x1b[13;1H%s", message);
 
