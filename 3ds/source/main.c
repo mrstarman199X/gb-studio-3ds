@@ -1,0 +1,119 @@
+#include <3ds.h>
+#include <stdio.h>
+#include <string.h>
+
+#define MENU_COUNT 5
+
+static const char *menu_items[MENU_COUNT] = {
+    "Projects",
+    "Sprite editor",
+    "Sound editor",
+    "Build Game Boy ROM",
+    "Settings"
+};
+
+static PrintConsole top_console;
+static PrintConsole bottom_console;
+static int selected_item = 0;
+static const char *notice = "Choose a section with the D-pad or touch screen.";
+
+static void draw_top_screen(void) {
+    consoleSelect(&top_console);
+    consoleClear();
+    printf("\x1b[1;1HGB STUDIO  |  NINTENDO 3DS");
+    printf("\x1b[3;1HNative 3DS application shell");
+    printf("\x1b[5;1HThis is the start of the on-device editor.");
+    printf("\x1b[7;1HThe original GB Studio project format and");
+    printf("\x1b[8;1Hcompiler are being adapted as separate layers.");
+    printf("\x1b[11;1HCurrent target: Old Nintendo 3DS");
+    printf("\x1b[13;1HNo generated art, music, or AI code is used.");
+}
+
+static void draw_bottom_screen(void) {
+    consoleSelect(&bottom_console);
+    consoleClear();
+    printf("\x1b[1;1HMAIN MENU");
+    for (int i = 0; i < MENU_COUNT; i++) {
+        printf("\x1b[%d;2H%s %s", 3 + i * 2,
+               i == selected_item ? ">" : " ",
+               menu_items[i]);
+    }
+    printf("\x1b[14;1H%s", notice);
+    printf("\x1b[17;1HD-pad: move   A: select   B: back");
+    printf("\x1b[18;1HTouch: select   START: exit");
+}
+
+static void select_item(void) {
+    switch (selected_item) {
+        case 0:
+            notice = "Project file browsing is the next integration step.";
+            break;
+        case 1:
+            notice = "Sprite editing is not connected yet.";
+            break;
+        case 2:
+            notice = "Microphone recording and sound editing are not connected yet.";
+            break;
+        case 3:
+            notice = "The original GB Studio ROM compiler still needs a 3DS build adapter.";
+            break;
+        case 4:
+            notice = "3DS settings and input configuration are not connected yet.";
+            break;
+        default:
+            notice = "Select a section.";
+            break;
+    }
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+
+    gfxInitDefault();
+    consoleInit(GFX_TOP, &top_console);
+    consoleInit(GFX_BOTTOM, &bottom_console);
+    hidSetRepeat(25, 5);
+
+    draw_top_screen();
+    draw_bottom_screen();
+
+    while (aptMainLoop()) {
+        hidScanInput();
+        u32 down = hidKeysDown();
+
+        if (down & KEY_START) {
+            break;
+        }
+        if (down & KEY_UP) {
+            selected_item = (selected_item + MENU_COUNT - 1) % MENU_COUNT;
+        }
+        if (down & KEY_DOWN) {
+            selected_item = (selected_item + 1) % MENU_COUNT;
+        }
+        if (down & KEY_A) {
+            select_item();
+        }
+        if (down & KEY_B) {
+            notice = "Choose a section with the D-pad or touch screen.";
+        }
+
+        if (down & KEY_TOUCH) {
+            touchPosition touch;
+            hidTouchRead(&touch);
+            if (touch.py >= 48 && touch.py < 48 + MENU_COUNT * 32) {
+                int tapped = (touch.py - 48) / 32;
+                if (tapped >= 0 && tapped < MENU_COUNT) {
+                    selected_item = tapped;
+                    select_item();
+                }
+            }
+        }
+
+        draw_bottom_screen();
+        gspWaitForVBlank();
+    }
+
+    gfxExit();
+    return 0;
+}
