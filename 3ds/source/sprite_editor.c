@@ -10,7 +10,7 @@
 #define SPRITE_WIDTH 16
 #define SPRITE_HEIGHT 16
 #define MAX_FRAMES 4
-#define GRID_LEFT 32
+#define GRID_LEFT 40
 #define GRID_TOP 24
 #define GRID_CELL_WIDTH 16
 #define GRID_CELL_HEIGHT 8

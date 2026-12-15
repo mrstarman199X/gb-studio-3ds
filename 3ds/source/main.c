@@ -7,8 +7,8 @@
 
 static const char *menu_items[MENU_COUNT] = {
     "Projects",
-    "Sprite editor",
-    "Sound recorder",
+    "Sprite editor (choose project)",
+    "Sound recorder (choose project)",
     "Build Game Boy ROM",
     "Settings"
 };
@@ -23,9 +23,9 @@ static void draw_top_screen(void) {
     consoleClear();
     printf("\x1b[1;1HGB STUDIO  |  NINTENDO 3DS");
     printf("\x1b[3;1HNative 3DS application shell");
-    printf("\x1b[5;1HThe on-device editor is being built in");
-    printf("\x1b[6;1Hnative modules around original GB Studio");
-    printf("\x1b[7;1Hproject data and compiler components.");
+    printf("\x1b[5;1HProject browser and asset tools are");
+    printf("\x1b[6;1Havailable. The full GB Studio editor");
+    printf("\x1b[7;1Hand original ROM compiler are in progress.");
     printf("\x1b[10;1HTarget: Old / Original Nintendo 3DS");
     printf("\x1b[12;1HArt and music remain human-created.");
     printf("\x1b[13;1HNo AI content or runtime in exported games.");
@@ -53,14 +53,14 @@ static void select_item(void) {
             break;
         case 1:
             run_project_browser(&top_console, &bottom_console);
-            notice = "Sprite editor session closed.";
+            notice = "Choose a project, inspect it, then press X for sprites.";
             break;
         case 2:
             run_project_browser(&top_console, &bottom_console);
-            notice = "Sound recording session closed.";
+            notice = "Choose a project, inspect it, then press Y for recording.";
             break;
         case 3:
-            notice = "Original ROM compiler needs a 3DS build adapter.";
+            notice = "ROM export is not implemented yet; no .gb is generated.";
             break;
         case 4:
             notice = "3DS settings are not connected yet.";
