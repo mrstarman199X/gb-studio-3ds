@@ -15,28 +15,19 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:20260610
     steps:
       - name: Check out source
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install devkitPro package manager
+      - name: Verify devkitPro toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential wget
-          wget https://apt.devkitpro.org/install-devkitpro-pacman
-          chmod +x install-devkitpro-pacman
-          sudo ./install-devkitpro-pacman
-
-      - name: Install Nintendo 3DS toolchain
-        run: |
-          sudo dkp-pacman -Sy --noconfirm
-          sudo dkp-pacman -S --noconfirm 3ds-dev
-          echo "DEVKITPRO=/opt/devkitpro" >> "$GITHUB_ENV"
-          echo "DEVKITARM=/opt/devkitpro/devkitARM" >> "$GITHUB_ENV"
-          echo "/opt/devkitpro/tools/bin" >> "$GITHUB_PATH"
-          echo "/opt/devkitpro/devkitARM/bin" >> "$GITHUB_PATH"
+          test -n "$DEVKITPRO"
+          test -n "$DEVKITARM"
+          test -f "$DEVKITARM/3ds_rules"
 
       - name: Build native 3DS application
         working-directory: 3ds
