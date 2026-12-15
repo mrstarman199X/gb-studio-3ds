@@ -56,8 +56,8 @@ static void select_item(void) {
             notice = "Sprite editor session closed.";
             break;
         case 2:
-            run_audio_recorder(&top_console, &bottom_console);
-            notice = "Sound recorder closed.";
+            run_project_browser(&top_console, &bottom_console);
+            notice = "Sound recording session closed.";
             break;
         case 3:
             notice = "Original ROM compiler needs a 3DS build adapter.";

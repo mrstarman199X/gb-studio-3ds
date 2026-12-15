@@ -3,6 +3,6 @@
 
 #include <3ds.h>
 
-void run_audio_recorder(PrintConsole *top_console, PrintConsole *bottom_console);
+void run_audio_recorder(const char *project_path, PrintConsole *top_console, PrintConsole *bottom_console);
 
 #endif

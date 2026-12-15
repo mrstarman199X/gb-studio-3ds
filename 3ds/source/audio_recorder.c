@@ -39,11 +39,23 @@ static void write_u32(FILE *file, u32 value) {
     fputc((int)((value >> 24) & 0xff), file);
 }
 
-static bool save_recording(const u8 *audio_buffer, u32 audio_size,
-                           char *saved_path, size_t saved_path_size) {
-    mkdir("sdmc:/3ds", 0777);
-    mkdir("sdmc:/3ds/gb-studio", 0777);
-    mkdir("sdmc:/3ds/gb-studio/recordings", 0777);
+static bool save_recording(const char *project_path, const u8 *audio_buffer,
+                           u32 audio_size, char *saved_path,
+                           size_t saved_path_size) {
+    char output_directory[384];
+    if (project_path && project_path[0]) {
+        char assets_directory[384];
+        snprintf(assets_directory, sizeof(assets_directory), "%s/assets", project_path);
+        snprintf(output_directory, sizeof(output_directory), "%s/sounds", assets_directory);
+        mkdir(assets_directory, 0777);
+        mkdir(output_directory, 0777);
+    } else {
+        mkdir("sdmc:/3ds", 0777);
+        mkdir("sdmc:/3ds/gb-studio", 0777);
+        mkdir("sdmc:/3ds/gb-studio/recordings", 0777);
+        snprintf(output_directory, sizeof(output_directory),
+                 "sdmc:/3ds/gb-studio/recordings");
+    }
 
     const u32 source_samples = audio_size / 2;
     const u32 output_samples = (source_samples * 8000) / SAMPLE_RATE;
@@ -53,8 +65,8 @@ static bool save_recording(const u8 *audio_buffer, u32 audio_size,
 
     char path[128];
     for (unsigned int i = 1; i <= 99; i++) {
-        snprintf(path, sizeof(path),
-                 "sdmc:/3ds/gb-studio/recordings/sound_effect_%02u.wav", i);
+        snprintf(path, sizeof(path), "%s/sound_effect_%02u.wav",
+                 output_directory, i);
         if (access(path, F_OK) != 0) {
             FILE *file = fopen(path, "wb");
             if (!file) {
@@ -110,7 +122,8 @@ static bool save_recording(const u8 *audio_buffer, u32 audio_size,
     return false;
 }
 
-void run_audio_recorder(PrintConsole *top_console,
+void run_audio_recorder(const char *project_path,
+                        PrintConsole *top_console,
                         PrintConsole *bottom_console) {
     u8 *mic_buffer = (u8 *)memalign(0x1000, MIC_BUFFER_SIZE);
     u8 *audio_buffer = (u8 *)linearAlloc(AUDIO_BUFFER_SIZE);
@@ -196,9 +209,9 @@ void run_audio_recorder(PrintConsole *top_console,
         }
 
         if ((down & KEY_Y) && !recording && audio_size > 0) {
-            if (save_recording(audio_buffer, audio_size, saved_path,
+            if (save_recording(project_path, audio_buffer, audio_size, saved_path,
                                sizeof(saved_path))) {
-                message = "Saved GB Studio-ready 8-bit / 8 kHz WAV.";
+                message = project_path ? "Saved converted WAV in project assets/sounds." : "Saved GB Studio-ready WAV to SD card.";
             } else {
                 message = "Could not save WAV. Check SD card space.";
             }

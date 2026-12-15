@@ -22,7 +22,7 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 - A native 16×16, four-color sprite pixel editor with D-pad/touch input and PNG export directly into a selected project's `assets/sprites` folder.
 - A 3DS microphone recorder using libctru's MIC service.
 - Captured audio preview through CSND.
-- WAV export to `sdmc:/3ds/gb-studio/recordings/` as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes the captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler, ready to import as a sound effect.
+- WAV export directly into a selected project's `assets/sounds/` folder as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler. A standalone recordings folder is used only when no project is supplied.
 
 ## Not connected yet
 
