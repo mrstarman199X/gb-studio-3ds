@@ -233,7 +233,7 @@ void run_audio_recorder(const char *project_path,
             }
             if (down & KEY_SELECT) {
                 trim_start = 0;
-                trim_end = audio_size & ~1u;
+                trim_end = audio_size & ~31u;
                 message = "Trim reset to the full recording.";
             }
         }
