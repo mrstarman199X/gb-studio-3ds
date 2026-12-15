@@ -1,13 +1,13 @@
 #include <3ds.h>
 #include <stdio.h>
-#include <string.h>
+#include "audio_recorder.h"
 
 #define MENU_COUNT 5
 
 static const char *menu_items[MENU_COUNT] = {
     "Projects",
     "Sprite editor",
-    "Sound editor",
+    "Sound recorder",
     "Build Game Boy ROM",
     "Settings"
 };
@@ -22,11 +22,12 @@ static void draw_top_screen(void) {
     consoleClear();
     printf("\x1b[1;1HGB STUDIO  |  NINTENDO 3DS");
     printf("\x1b[3;1HNative 3DS application shell");
-    printf("\x1b[5;1HThis is the start of the on-device editor.");
-    printf("\x1b[7;1HThe original GB Studio project format and");
-    printf("\x1b[8;1Hcompiler are being adapted as separate layers.");
-    printf("\x1b[11;1HCurrent target: Old Nintendo 3DS");
-    printf("\x1b[13;1HNo generated art, music, or AI code is used.");
+    printf("\x1b[5;1HThe on-device editor is being built in");
+    printf("\x1b[6;1Hnative modules around original GB Studio");
+    printf("\x1b[7;1Hproject data and compiler components.");
+    printf("\x1b[10;1HTarget: Old / Original Nintendo 3DS");
+    printf("\x1b[12;1HArt and music remain human-created.");
+    printf("\x1b[13;1HNo AI code or models are included.");
 }
 
 static void draw_bottom_screen(void) {
@@ -46,19 +47,20 @@ static void draw_bottom_screen(void) {
 static void select_item(void) {
     switch (selected_item) {
         case 0:
-            notice = "Project file browsing is the next integration step.";
+            notice = "Project browsing is the next integration step.";
             break;
         case 1:
-            notice = "Sprite editing is not connected yet.";
+            notice = "Sprite editor is not connected yet.";
             break;
         case 2:
-            notice = "Microphone recording and sound editing are not connected yet.";
+            run_audio_recorder(&top_console, &bottom_console);
+            notice = "Sound recorder closed.";
             break;
         case 3:
-            notice = "The original GB Studio ROM compiler still needs a 3DS build adapter.";
+            notice = "Original ROM compiler needs a 3DS build adapter.";
             break;
         case 4:
-            notice = "3DS settings and input configuration are not connected yet.";
+            notice = "3DS settings are not connected yet.";
             break;
         default:
             notice = "Select a section.";

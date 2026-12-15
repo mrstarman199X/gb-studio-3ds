@@ -11,15 +11,19 @@ cd 3ds
 make
 ```
 
-The output is `gb-studio-3ds.3dsx`.
+The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/workflows/3ds.yml` builds this target on pushes to `3ds-port`.
 
-The GitHub Actions workflow at `.github/workflows/3ds.yml` builds this target on pushes to `3ds-port` and on manual dispatch.
+## Working now
 
-## Current status
+- Native application startup and separate top/bottom screen UI.
+- D-pad, buttons, and touchscreen menu navigation.
+- A 3DS microphone recorder using libctru's MIC service.
+- Captured audio preview through CSND.
+- WAV export to `sdmc:/3ds/gb-studio/recordings/` as 16-bit mono PCM at 16,360 Hz. Recordings are named sequentially and are suitable as source audio to import into a GB Studio project.
 
-The native shell initializes both 3DS screens, accepts D-pad/button input and touchscreen selection, and provides distinct entry points for projects, sprite editing, sound editing, ROM building, and settings.
+## Not connected yet
 
-Those editor/compiler sections are intentionally marked as not yet connected. This is a platform bring-up milestone, not a claim that the full GB Studio editor or ROM compiler already runs on 3DS.
+Project browsing, sprite editing, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device conversion/import workflow still need to be ported. The recorder is a real standalone 3DS feature, not yet an editor-integrated sound-effect panel.
 
 ## Porting rules
 
