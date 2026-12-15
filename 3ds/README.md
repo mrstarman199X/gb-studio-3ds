@@ -13,6 +13,22 @@ make
 
 The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/workflows/3ds.yml` builds this target on pushes to `3ds-port`.
 
+
+## Device workflow
+
+Copy `gb-studio-3ds.3dsx` to the SD card's `3ds` homebrew directory and launch it with the Homebrew Launcher. The app stores projects at:
+
+`sdmc:/3ds/gb-studio/projects/`
+
+An existing project is recognized when it is in its own folder and contains a matching `<folder-name>.gbsproj` file.
+
+### Controls
+
+- Project list: D-pad to select, **A** to inspect, **X** to create a blank project, **Y** to refresh.
+- Project details: **X** opens the sprite editor; **Y** opens the microphone recorder.
+- Sprite editor: D-pad or touch to draw, **A** to place a pixel, **L/R** to change shade, **X** to clear, **Y** to save PNG plus `.gbsres`.
+- Sound recorder: hold **A** to record and release to stop; **L/R** adjust trim start, **Up/Down** adjust trim end, **SELECT** resets the trim, **X** previews, **Y** exports the WAV.
+
 ## Working now
 
 - Native application startup and separate top/bottom screen UI, using the original GB Studio 48×48 icon.
@@ -23,6 +39,10 @@ The output is `gb-studio-3ds.3dsx`. The GitHub Actions workflow at `.github/work
 - A 3DS microphone recorder using libctru's MIC service, with adjustable start/end trimming and preview.
 - Captured audio preview through CSND.
 - WAV export directly into a selected project's `assets/sounds/` folder as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler. A standalone recordings folder is used only when no project is supplied.
+
+## Verification and remaining work
+
+GitHub Actions has successfully cross-compiled the `.3dsx`, `.elf`, and `.smdh` artifacts with the devkitPro 3DS toolchain. This confirms the native target builds; it does **not** substitute for runtime testing on physical Old 3DS hardware, which has not yet been performed.
 
 ## Not connected yet
 
