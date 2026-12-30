@@ -45,12 +45,14 @@ static bool write_sound_resource(const char *project_path,
     if (!project_path || !project_path[0] || !filename || !filename[0]) return false;
     char directory[384];
     char resource_path[512];
-    if (snprintf(directory, sizeof(directory), "%s/project/sounds",
-                 project_path) >= (int)sizeof(directory)) return false;
+    int directory_length = snprintf(directory, sizeof(directory),
+                                     "%s/project/sounds", project_path);
+    if (directory_length < 0 || (size_t)directory_length >= sizeof(directory))
+        return false;
     /* project/ and project/sounds are separate from the asset file directory. */
     char parent[384];
-    if (snprintf(parent, sizeof(parent), "%s/project", project_path) >= (int)sizeof(parent))
-        return false;
+    int parent_length = snprintf(parent, sizeof(parent), "%s/project", project_path);
+    if (parent_length < 0 || (size_t)parent_length >= sizeof(parent)) return false;
     if (mkdir(parent, 0777) != 0 && access(parent, F_OK) != 0) return false;
     if (mkdir(directory, 0777) != 0 && access(directory, F_OK) != 0) return false;
 
@@ -61,7 +63,6 @@ static bool write_sound_resource(const char *project_path,
             (int)sizeof(resource_path)) return false;
     if (access(resource_path, F_OK) == 0) return false;
 
-    FILE *resource = fopen(resource_path, "wb");
     if (!resource) return false;
     char stem[96];
     char display_name[96];
@@ -69,6 +70,8 @@ static bool write_sound_resource(const char *project_path,
     if (stem_length == 0 || stem_length >= sizeof(stem)) return false;
     memcpy(stem, filename, stem_length);
     stem[stem_length] = '\0';
+    FILE *resource = fopen(resource_path, "wb");
+    if (!resource) return false;
     if (strncmp(stem, "sound_effect_", 13) == 0) {
         snprintf(display_name, sizeof(display_name), "Sound Effect %s", stem + 13);
     } else {

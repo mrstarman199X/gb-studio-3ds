@@ -103,23 +103,26 @@ static int load_wav(const char *path, uint8_t **bytes_out, size_t *length_out,
     size_t read_count = fread(bytes, 1, length, file);
     int io_ok = read_count == length && !ferror(file);
     fclose(file);
+    uint32_t riff_payload_length = read_le32(bytes + 4);
     if (!io_ok || memcmp(bytes, "RIFF", 4) != 0 ||
-        memcmp(bytes + 8, "WAVE", 4) != 0) {
+        memcmp(bytes + 8, "WAVE", 4) != 0 ||
+        riff_payload_length < 4 || riff_payload_length > length - 8) {
         free(bytes);
-        sound_error(error, error_capacity, "Sound asset is not a RIFF/WAVE file");
+        sound_error(error, error_capacity, "Sound asset is not a complete RIFF/WAVE file");
         return 0;
     }
+    size_t riff_end = (size_t)riff_payload_length + 8u;
 
     uint16_t format = 0, channels = 0, bits = 0, block_align = 0;
     uint32_t sample_rate = 0;
     const uint8_t *sample_data = NULL;
     size_t sample_bytes = 0;
     size_t offset = 12;
-    while (offset + 8 <= length) {
+    while (offset + 8 <= riff_end) {
         const uint8_t *chunk = bytes + offset;
         uint32_t chunk_length = read_le32(chunk + 4);
         size_t payload = offset + 8;
-        if ((size_t)chunk_length > length - payload) break;
+        if ((size_t)chunk_length > riff_end - payload) break;
         if (memcmp(chunk, "fmt ", 4) == 0 && chunk_length >= 16) {
             format = read_le16(bytes + payload);
             channels = read_le16(bytes + payload + 2);
@@ -131,7 +134,7 @@ static int load_wav(const char *path, uint8_t **bytes_out, size_t *length_out,
             sample_bytes = chunk_length;
         }
         size_t advance = (size_t)chunk_length + ((size_t)chunk_length & 1u);
-        if (advance > length - payload) break;
+        if (advance > riff_end - payload) break;
         offset = payload + advance;
     }
 
