@@ -23,6 +23,10 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Validate embedded GB Studio project template
+        working-directory: 3ds
+        run: python3 tests/validate_template.py
+
       - name: Verify devkitPro toolchain
         run: |
           test -n "$DEVKITPRO"
