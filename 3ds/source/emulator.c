@@ -162,7 +162,7 @@ void run_gb_emulator(PrintConsole *top, PrintConsole *bottom) {
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown(), held = hidKeysHeld();
-        if (down & KEY_B) break;
+        if (down & KEY_L) break;
         if (down & KEY_START) paused = !paused;
         if (down & KEY_X) gb_reset(&gb);
         gb.direct.joypad_bits.a = !!(held & KEY_A);
