@@ -418,8 +418,32 @@ static int valid_symbol(const char *symbol) {
     return 1;
 }
 static int make_directory(const char *path) {
-    if (mkdir(path, 0777) == 0 || errno == EEXIST) return 1;
-    return 0;
+    if (mkdir(path, 0777) == 0) return 1;
+    if (errno != EEXIST) return 0;
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+static int ensure_directory_tree(const char *path) {
+    char copy[GBS_BUILD_PATH_CAP];
+    size_t length = strlen(path);
+    if (!length || length >= sizeof(copy)) return 0;
+    memcpy(copy, path, length + 1u);
+    for (char *p = copy; *p; p++) {
+        if (*p != '/' || p == copy || p[-1] == ':') continue;
+        char saved = *p;
+        *p = '\0';
+        if (*copy && !make_directory(copy)) return 0;
+        *p = saved;
+    }
+    return make_directory(copy);
+}
+static void write_comment_text(FILE *file, const char *text) {
+    if (!text) text = "";
+    for (size_t i = 0; text[i]; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == '\n' || c == '\r' || c < 0x20 || c > 0x7e) c = ' ';
+        fputc(c, file);
+    }
 }
 static int write_array(FILE *file, const uint8_t *data, size_t length) {
     if (!file || (!data && length)) return 0;
@@ -465,10 +489,12 @@ static int write_generated_data(FILE *file, void *opaque) {
             guard[w++] = (char)toupper((unsigned char)ctx->symbol[i]);
         memcpy(guard + w, "_H", 3);
         if (fprintf(file,
-            "#ifndef %s\n#define %s\n\n"
-            "// %s\n\n#include \"gbs_types.h\"\n\n"
+            "#ifndef %s\n#define %s\n\n// ", guard, guard) < 0) return 0;
+        write_comment_text(file, ctx->name ? ctx->name : ctx->symbol);
+        if (fprintf(file,
+            "\n\n#include \"gbs_types.h\"\n\n"
             "BANKREF_EXTERN(%s)\nextern %s %s%s;\n\n#endif\n",
-            guard, guard, ctx->name ? ctx->name : ctx->symbol, ctx->symbol,
+            ctx->symbol,
             ctx->length == SIZE_MAX ? "const struct background_t" :
             ctx->length == SIZE_MAX - 1u ? "const struct tileset_t" :
             "const unsigned char",
@@ -478,19 +504,22 @@ static int write_generated_data(FILE *file, void *opaque) {
         return 1;
     }
     if (ctx->type == 0) {
+        if (fputs("#pragma bank 255\n\n// Tileset: ", file) == EOF) return 0;
+        write_comment_text(file, ctx->name ? ctx->name : ctx->symbol);
         if (fprintf(file,
-            "#pragma bank 255\n\n// Tileset: %s\n\n#include \"gbs_types.h\"\n\n"
+            "\n\n#include \"gbs_types.h\"\n\n"
             "BANKREF(%s)\n\nconst struct tileset_t %s = {\n"
             "    .n_tiles = %lu,\n    .tiles = {\n",
-            ctx->name ? ctx->name : ctx->symbol, ctx->symbol, ctx->symbol,
-            (unsigned long)ctx->tile_count) < 0) return 0;
+            ctx->symbol, ctx->symbol, (unsigned long)ctx->tile_count) < 0) return 0;
         if (!write_array(file, ctx->data, ctx->length)) return 0;
         return fputs("    }\n};\n", file) != EOF;
     }
+    if (fputs("#pragma bank 255\n\n// ", file) == EOF) return 0;
+    write_comment_text(file, ctx->name ? ctx->name : ctx->symbol);
     if (fprintf(file,
-        "#pragma bank 255\n\n// %s\n\n#include \"gbs_types.h\"\n\n"
+        "\n\n#include \"gbs_types.h\"\n\n"
         "BANKREF(%s)\n\nconst unsigned char %s[] = {\n",
-        ctx->name ? ctx->name : ctx->symbol, ctx->symbol, ctx->symbol) < 0) return 0;
+        ctx->symbol, ctx->symbol) < 0) return 0;
     if (!write_array(file, ctx->data, ctx->length)) return 0;
     return fputs("};\n", file) != EOF;
 }
@@ -507,11 +536,13 @@ static int write_background_struct(FILE *file, void *opaque) {
     const char *symbol = ctx->symbol;
     const GbsCompiledPngTiles *tiles = ctx->tiles;
     int color = ctx->is_color;
+    if (fputs("#pragma bank 255\n\n// Background: ", file) == EOF) return 0;
+    write_comment_text(file, ctx->name ? ctx->name : symbol);
     if (fprintf(file,
-        "#pragma bank 255\n\n// Background: %s\n\n#include \"gbs_types.h\"\n"
+        "\n\n#include \"gbs_types.h\"\n"
         "#include \"data/%s_tileset.h\"\n"
         "#include \"data/%s_tilemap.h\"\n",
-        ctx->name ? ctx->name : symbol, symbol, symbol) < 0) return 0;
+        symbol, symbol) < 0) return 0;
     if (color && tiles->vram_bank_tiles[1] > 0 &&
         fprintf(file, "#include \"data/%s_cgb_tileset.h\"\n", symbol) < 0) return 0;
     if (color && fprintf(file, "#include \"data/%s_tilemap_attr.h\"\n", symbol) < 0)
@@ -557,9 +588,8 @@ int gbs_write_png_background_data(const char *build_root, const char *symbol,
         set_error(error, error_capacity, "Generated build directory path is too long");
         return 0;
     }
-    if (!make_directory(build_root) || !make_directory(source_dir) ||
-        !make_directory(build_root) ||
-        !make_directory(include_dir)) {
+    if (!ensure_directory_tree(source_dir) ||
+        !ensure_directory_tree(include_dir)) {
         set_error(error, error_capacity, "Could not create GBVM generated data folders");
         return 0;
     }
