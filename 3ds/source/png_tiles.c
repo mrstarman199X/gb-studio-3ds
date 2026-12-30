@@ -872,3 +872,94 @@ int gbs_write_png_byte_array_data(const char *build_root, const char *symbol,
     set_error(error, error_capacity, "");
     return 1;
 }
+
+
+typedef struct {
+    unsigned index;
+    const char *name;
+    const char (*dmg)[4][24];
+    size_t dmg_count;
+    const uint16_t (*cgb)[4];
+    size_t cgb_count;
+} PaletteWriteContext;
+
+static int write_palette_source(FILE *file, void *opaque) {
+    const PaletteWriteContext *ctx = (const PaletteWriteContext *)opaque;
+    if (ctx->dmg_count == 0 || ctx->dmg_count > 2 || ctx->cgb_count > 8)
+        return 0;
+    if (fputs("#pragma bank 255\n\n// Palette: ", file) == EOF) return 0;
+    write_comment_text(file, ctx->name);
+    if (fprintf(file,
+        "\n\n#include \"gbs_types.h\"\n\nBANKREF(palette_%u)\n\n"
+        "const struct palette_t palette_%u = {\n"
+        "    .mask = 0xFF,\n    .palette = {\n",
+        ctx->index, ctx->index) < 0) return 0;
+    for (size_t i = 0; i < ctx->dmg_count; i++) {
+        if (fprintf(file, "        DMG_PALETTE(%s, %s, %s, %s)%s\n",
+                    ctx->dmg[i][0], ctx->dmg[i][1],
+                    ctx->dmg[i][2], ctx->dmg[i][3],
+                    i + 1u == ctx->dmg_count ? "" : ",") < 0) return 0;
+    }
+    if (ctx->cgb_count) {
+        if (fputs("    },\n    .cgb_palette = {\n", file) == EOF) return 0;
+        for (size_t i = 0; i < ctx->cgb_count; i++) {
+            if (fprintf(file,
+                "        CGB_PALETTE(0x%04X, 0x%04X, 0x%04X, 0x%04X)%s\n",
+                ctx->cgb[i][0], ctx->cgb[i][1],
+                ctx->cgb[i][2], ctx->cgb[i][3],
+                i + 1u == ctx->cgb_count ? "" : ",") < 0) return 0;
+        }
+        return fputs("    }\n};\n", file) != EOF;
+    }
+    return fputs("    }\n};\n", file) != EOF;
+}
+
+static int write_palette_header(FILE *file, void *opaque) {
+    const PaletteWriteContext *ctx = (const PaletteWriteContext *)opaque;
+    return fprintf(file,
+        "#ifndef PALETTE_%u_H\n#define PALETTE_%u_H\n\n"
+        "// Palette: %u\n\n#include \"gbs_types.h\"\n\n"
+        "BANKREF_EXTERN(palette_%u)\n"
+        "extern const struct palette_t palette_%u;\n\n#endif\n",
+        ctx->index, ctx->index, ctx->index, ctx->index, ctx->index) >= 0;
+}
+
+int gbs_write_gbvm_palette_data(const char *build_root, unsigned palette_index,
+                                const char *name,
+                                const char dmg[2][4][24], size_t dmg_count,
+                                const uint16_t cgb[8][4], size_t cgb_count,
+                                char *error, size_t error_capacity) {
+    if (!build_root || !dmg || !dmg_count || dmg_count > 2 || cgb_count > 8 ||
+        (cgb_count && !cgb)) {
+        set_error(error, error_capacity, "Invalid GBVM palette writer arguments");
+        return 0;
+    }
+    char source_dir[GBS_BUILD_PATH_CAP], include_dir[GBS_BUILD_PATH_CAP];
+    if (snprintf(source_dir, sizeof(source_dir), "%s/src/data", build_root) >=
+            (int)sizeof(source_dir) ||
+        snprintf(include_dir, sizeof(include_dir), "%s/include/data", build_root) >=
+            (int)sizeof(include_dir) ||
+        !ensure_directory_tree(source_dir) || !ensure_directory_tree(include_dir)) {
+        set_error(error, error_capacity, "Could not create GBVM palette output folders");
+        return 0;
+    }
+    char source_path[GBS_BUILD_PATH_CAP], header_path[GBS_BUILD_PATH_CAP];
+    if (snprintf(source_path, sizeof(source_path), "%s/palette_%u.c",
+                 source_dir, palette_index) >= (int)sizeof(source_path) ||
+        snprintf(header_path, sizeof(header_path), "%s/palette_%u.h",
+                 include_dir, palette_index) >= (int)sizeof(header_path)) {
+        set_error(error, error_capacity, "Generated GBVM palette path is too long");
+        return 0;
+    }
+    PaletteWriteContext context = {
+        .index = palette_index, .name = name, .dmg = dmg,
+        .dmg_count = dmg_count, .cgb = cgb, .cgb_count = cgb_count
+    };
+    if (!write_atomic_file(source_path, write_palette_source, &context) ||
+        !write_atomic_file(header_path, write_palette_header, &context)) {
+        set_error(error, error_capacity, "Could not write GBVM palette C/header files");
+        return 0;
+    }
+    set_error(error, error_capacity, "");
+    return 1;
+}

@@ -78,4 +78,11 @@ int gbs_write_png_byte_array_data(const char *build_root, const char *symbol,
                                   size_t length,
                                   char *error, size_t error_capacity);
 
+/* Emit one indexed GBVM palette_t with its matching C/header pair. */
+int gbs_write_gbvm_palette_data(const char *build_root, unsigned palette_index,
+                                const char *name,
+                                const char dmg[2][4][24], size_t dmg_count,
+                                const uint16_t cgb[8][4], size_t cgb_count,
+                                char *error, size_t error_capacity);
+
 #endif
