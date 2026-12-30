@@ -162,10 +162,13 @@ static int decode_scene_number_rle(const char *encoded, uint32_t *output,
         }
         if ((size_t)count > output_capacity - output_length) return 0;
         for (uint32_t i = 0; i < count; i++) output[output_length++] = value;
+        if (end == length) {
+            start = length;
+            break;
+        }
         start = end + 1u;
-        if (end == length) break;
+        if (start >= length) return 0; /* A trailing separator creates an empty run. */
     }
-    if (start == length + 1u) return 0;
     while (output_length < output_capacity) output[output_length++] = 0;
     return 1;
 }
@@ -428,7 +431,7 @@ static int scene_load_tile_sources(const GbsProject *project,
                                            sources[i].id, sizeof(sources[i].id)) ||
             !gbs_json_document_read_integer(document, width_pointer, &width) ||
             !gbs_json_document_read_integer(document, height_pointer, &height) ||
-            width <= 0 || height <= 0 ||
+            width <= 0 || height <= 0 || width > 255 || height > 255 ||
             (size_t)width > SIZE_MAX / (size_t)height) {
             scene_tilemap_error(error, error_capacity,
                                 "Scene has an invalid tileset snapshot");
@@ -495,8 +498,11 @@ static int scene_load_common_tiles(const GbsProject *project, const char *common
     *count = 0;
     if (!common_id || !*common_id) return 1;
     uint16_t width = 0, height = 0;
-    return scene_load_tileset_data(project, common_id, data, count,
-                                   &width, &height, error, error_capacity);
+    int ok = scene_load_tileset_data(project, common_id, data, count,
+                                     &width, &height, error, error_capacity);
+    (void)width;
+    (void)height;
+    return ok;
 }
 
 static int scene_build_blank_background(GbsCompiledPngTiles *compiled) {
@@ -578,14 +584,13 @@ static int scene_compile_tilemap_resource(const GbsProject *project,
                           width > 255 || height > 255;
     GbsCompiledPngTiles compiled;
     memset(&compiled, 0, sizeof(compiled));
-    int is_color = strcmp(project_color_mode, "mono") != 0;
-    int cgb_only = is_color && strcmp(project_color_mode, "color") == 0;
-    if (is_color && strcmp(project_color_mode, "mixed") == 0 &&
+    const char *scene_color_mode = project_color_mode;
+    if (strcmp(project_color_mode, "mono") != 0 &&
         strcmp(color_override, "none") != 0) {
-        cgb_only = strcmp(color_override, "color") == 0;
-        is_color = 1;
+        scene_color_mode = color_override;
     }
-    if (!is_color) cgb_only = 0;
+    int is_color = strcmp(scene_color_mode, "mono") != 0;
+    int cgb_only = strcmp(scene_color_mode, "color") == 0;
 
     char output_symbol[SCENE_TILEMAP_TEXT_CAP + 8];
     if (snprintf(output_symbol, sizeof(output_symbol), "%s_bg", scene_symbol) >=
@@ -778,8 +783,7 @@ static int scene_compile_tilemap_resource(const GbsProject *project,
             int matched = 0;
             for (unsigned variant = 0; variant < 4; variant++) {
                 size_t common_index = 0;
-                if (scene_tile_table_find(&common_table, variants[variant],
-                                          &common_index)) {
+                if (scene_tile_table_find(&common_table, variants[variant], NULL)) {
                     memcpy(tile, variants[variant], GBS_GB_TILE_BYTES);
                     attributes[i] = (uint8_t)(cleared | masks[variant]);
                     matched = 1;
@@ -1000,9 +1004,6 @@ int gbs_compile_project_scene_tilemaps(const char *project_root,
         return 0;
     }
     int auto_tile_flip_enabled = 0;
-    (void)gbs_json_read_integer(settings_path, "autoTileFlipEnabled",
-                                &auto_tile_flip_enabled);
-    /* JSON booleans are read with the nested document API below. */
     GbsJsonDocument settings_document;
     if (gbs_json_document_open(&settings_document, settings_path)) {
         (void)gbs_json_document_read_boolean(&settings_document,
