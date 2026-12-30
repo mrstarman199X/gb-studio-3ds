@@ -681,3 +681,103 @@ int gbs_write_png_background_data(const char *build_root, const char *symbol,
     set_error(error, error_capacity, "");
     return 1;
 }
+
+
+/*
+ * Read a tileset PNG into the raw row-major 2bpp tile stream used by GB Studio.
+ * This intentionally does not deduplicate or reorder tiles: scene tilemap
+ * references address the source tileset's original row-major indexes.
+ */
+int gbs_read_png_tile_sheet(const char *png_path, uint16_t *tiles_wide,
+                            uint16_t *tiles_high, uint8_t **tile_data,
+                            size_t *tile_count,
+                            char *error, size_t error_capacity) {
+    if (!png_path || !tiles_wide || !tiles_high || !tile_data || !tile_count) {
+        set_error(error, error_capacity, "Missing tileset PNG output arguments");
+        return 0;
+    }
+    *tiles_wide = 0;
+    *tiles_high = 0;
+    *tile_data = NULL;
+    *tile_count = 0;
+
+    FILE *file = fopen(png_path, "rb");
+    if (!file) {
+        set_error(error, error_capacity, "Could not open tileset PNG");
+        return 0;
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        set_error(error, error_capacity, "Could not seek tileset PNG");
+        return 0;
+    }
+    long file_length = ftell(file);
+    if (file_length < 8 || (unsigned long)file_length > GBS_PNG_MAX_FILE_BYTES ||
+        file_length > INT_MAX || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        set_error(error, error_capacity, "Tileset PNG is empty or exceeds the 16 MiB import limit");
+        return 0;
+    }
+    stbi_uc *file_data = (stbi_uc *)malloc((size_t)file_length);
+    if (!file_data) {
+        fclose(file);
+        set_error(error, error_capacity, "Not enough memory to read tileset PNG");
+        return 0;
+    }
+    size_t bytes_read = fread(file_data, 1, (size_t)file_length, file);
+    int io_ok = bytes_read == (size_t)file_length && !ferror(file);
+    fclose(file);
+    if (!io_ok) {
+        free(file_data);
+        set_error(error, error_capacity, "Could not read complete tileset PNG");
+        return 0;
+    }
+
+    int width = 0, height = 0, channels = 0;
+    stbi_uc *rgba = stbi_load_from_memory(file_data, (int)file_length,
+                                          &width, &height, &channels, 4);
+    free(file_data);
+    (void)channels;
+    if (!rgba) {
+        set_error(error, error_capacity, "PNG decoder rejected the tileset image");
+        return 0;
+    }
+    if (width < 8 || height < 8 || width > 2040 || height > 2040 ||
+        (uint64_t)(unsigned)width * (uint64_t)(unsigned)height * 4u >
+            8u * 1024u * 1024u) {
+        stbi_image_free(rgba);
+        set_error(error, error_capacity, "Tileset image exceeds the 8 MiB decoded image limit or has invalid dimensions");
+        return 0;
+    }
+
+    unsigned tw = (unsigned)width / 8u;
+    unsigned th = (unsigned)height / 8u;
+    size_t count = (size_t)tw * th;
+    if (!tw || !th || count > GBS_MAX_TILE_COUNT ||
+        count > SIZE_MAX / GBS_GB_TILE_BYTES) {
+        stbi_image_free(rgba);
+        set_error(error, error_capacity, "Tileset image has too many complete 8x8 tiles");
+        return 0;
+    }
+    uint8_t *data = (uint8_t *)malloc(count * GBS_GB_TILE_BYTES);
+    if (!data) {
+        stbi_image_free(rgba);
+        set_error(error, error_capacity, "Not enough memory for raw tileset data");
+        return 0;
+    }
+
+    for (unsigned y = 0; y < th; y++) {
+        for (unsigned x = 0; x < tw; x++) {
+            size_t index = (size_t)y * tw + x;
+            convert_pixels_to_tile(rgba, width, x, y,
+                                   data + index * GBS_GB_TILE_BYTES);
+        }
+    }
+    stbi_image_free(rgba);
+    *tiles_wide = (uint16_t)tw;
+    *tiles_high = (uint16_t)th;
+    *tile_data = data;
+    *tile_count = count;
+    set_error(error, error_capacity, "");
+    return 1;
+}

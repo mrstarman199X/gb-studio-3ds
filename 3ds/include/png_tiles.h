@@ -49,6 +49,12 @@ int gbs_compile_png_tiles(const char *png_path, const GbsPngTileOptions *options
 void gbs_compiled_png_tiles_destroy(GbsCompiledPngTiles *output);
 
 
+/* Load a tileset image as raw row-major 2bpp tiles without deduplication. */
+int gbs_read_png_tile_sheet(const char *png_path, uint16_t *tiles_wide,
+                            uint16_t *tiles_high, uint8_t **tile_data,
+                            size_t *tile_count,
+                            char *error, size_t error_capacity);
+
 /*
  * Write GBVM-compatible src/data and include/data files for one converted
  * background image. Symbol must be a valid C identifier. If is_color is zero,
