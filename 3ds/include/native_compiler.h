@@ -13,48 +13,39 @@ typedef struct {
     size_t scene_tilemaps_total;
     size_t scene_tilemaps_compiled;
     size_t scene_tilemaps_failed;
-    size_t scene_tilemaps_total;
-    size_t scene_tilemaps_compiled;
-    size_t scene_tilemaps_failed;
+    size_t scene_collisions_total;
+    size_t scene_collisions_compiled;
+    size_t scene_collisions_failed;
 } GbsNativeCompileReport;
 
 /*
- * Compile the manual monochrome background images in a GB Studio project into
- * the GBVM generated C data tree. This is a partial asset stage, not a full ROM
- * build. It rejects color/auto-color projects rather than silently discarding
- * their palette semantics.
+ * Compile manual monochrome background images into GBVM generated C data.
+ * Color/auto-color backgrounds are rejected rather than losing palette data.
  */
 int gbs_compile_project_backgrounds(const char *project_root,
                                     const char *build_root,
                                     GbsNativeCompileReport *report,
                                     char *error, size_t error_capacity);
 
-/*
- * Compile every project tileset PNG to its original GBVM tileset_t C/header.
- * Empty tileset collections are valid and produce no output files.
- */
+/* Emit each tileset as its original GBVM tileset_t C/header pair. */
 int gbs_compile_project_tilesets(const char *project_root,
                                  const char *build_root,
                                  GbsNativeCompileReport *report,
                                  char *error, size_t error_capacity);
 
 /*
- * Compile scenes with layered tilemaps into GBVM background_t data. This
- * initial native scene pass supports monochrome/manual grayscale tile data;
- * CGB scene attributes and palette extraction remain a separate stage.
+ * Decode scene tile layers and emit GBVM background_t data, including mixed
+ * and CGB bank layouts. The special LOGO 360-tile arrangement is not included.
  */
 int gbs_compile_project_scene_tilemaps(const char *project_root,
                                        const char *build_root,
                                        GbsNativeCompileReport *report,
                                        char *error, size_t error_capacity);
 
-/*
- * Compile compressed scene tilemap layers to the original GBVM background_t
- * resources. This consumes GB Studio's native .gbsres layer and tileset data.
- */
-int gbs_compile_project_scene_tilemaps(const char *project_root,
-                                       const char *build_root,
-                                       GbsNativeCompileReport *report,
-                                       char *error, size_t error_capacity);
+/* Emit the decompressed collision byte array used by each GBVM scene_t. */
+int gbs_compile_project_scene_collisions(const char *project_root,
+                                         const char *build_root,
+                                         GbsNativeCompileReport *report,
+                                         char *error, size_t error_capacity);
 
 #endif

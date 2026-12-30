@@ -72,4 +72,10 @@ int gbs_write_png_tileset_data(const char *build_root, const char *symbol,
                                size_t tile_count,
                                char *error, size_t error_capacity);
 
+/* Emit one GBVM const unsigned char[] resource and its matching header. */
+int gbs_write_png_byte_array_data(const char *build_root, const char *symbol,
+                                  const char *name, const uint8_t *data,
+                                  size_t length,
+                                  char *error, size_t error_capacity);
+
 #endif
