@@ -10,7 +10,6 @@
 #include <stdint.h>
 
 #define PALETTE_PATH_CAP 1024u
-#define PALETTE_TEXT_CAP 96u
 #define PALETTE_INDEX_LIMIT 255u
 
 typedef struct {
@@ -27,14 +26,6 @@ static const char *const dmg_color_names[4] = {
 static void palette_error(char *out, size_t capacity, const char *message) {
     if (!out || !capacity) return;
     snprintf(out, capacity, "%s", message ? message : "Palette compiler error");
-}
-
-static int palette_valid_symbol(const char *value) {
-    if (!value || !*value ||
-        !(isalpha((unsigned char)value[0]) || value[0] == '_')) return 0;
-    for (size_t i = 1; value[i]; i++)
-        if (!(isalnum((unsigned char)value[i]) || value[i] == '_')) return 0;
-    return 1;
 }
 
 static int read_string_array(const GbsJsonDocument *document,
@@ -95,14 +86,19 @@ static void get_dmg_palette(const GbsJsonDocument *scene,
 static int read_palette_colors(const GbsProject *project,
                                const char *id, const char *fallback_id,
                                char output[4][GBS_MODEL_TEXT_CAP]) {
-    const GbsResource *resource = id && strcmp(id, "dmg") == 0
-        ? NULL : gbs_project_find_id(project, id ? id : "");
+    static const char *const dmg[4] = {
+        "E8F8E0", "B0F088", "509878", "202850"
+    };
+    if (id && strcmp(id, "dmg") == 0) {
+        for (size_t i = 0; i < 4; i++)
+            snprintf(output[i], GBS_MODEL_TEXT_CAP, "%s", dmg[i]);
+        return 1;
+    }
+    const GbsResource *resource =
+        id && *id ? gbs_project_find_id(project, id) : NULL;
     if (!resource && fallback_id && strcmp(fallback_id, "dmg") != 0)
         resource = gbs_project_find_id(project, fallback_id);
     if (!resource || strcmp(resource->type, "palette") != 0) {
-        static const char *const dmg[4] = {
-            "E8F8E0", "B0F088", "509878", "202850"
-        };
         for (size_t i = 0; i < 4; i++)
             snprintf(output[i], GBS_MODEL_TEXT_CAP, "%s", dmg[i]);
         return 1;
