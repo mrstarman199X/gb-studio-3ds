@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -777,4 +778,176 @@ int gbs_json_write_integer_path(const char *path, const char *pointer, int value
     char number[32];
     snprintf(number, sizeof(number), "%d", value);
     return write_json_path(path, pointer, number);
+}
+
+
+int gbs_json_document_open(GbsJsonDocument *document, const char *path) {
+    if (!document || !path) return 0;
+    memset(document, 0, sizeof(*document));
+    char *json = NULL;
+    size_t length = 0, count = 0;
+    JsonToken *tokens = NULL;
+    if (!read_json_document(path, &json, &length, &tokens, &count)) return 0;
+    document->json_data = json;
+    document->token_data = tokens;
+    document->json_length = length;
+    document->token_count = count;
+    return 1;
+}
+void gbs_json_document_close(GbsJsonDocument *document) {
+    if (!document) return;
+    free(document->token_data);
+    free(document->json_data);
+    memset(document, 0, sizeof(*document));
+}
+static int document_token(const GbsJsonDocument *document, const char *pointer,
+                          const char **json, const JsonToken **tokens) {
+    if (!document || !document->json_data || !document->token_data ||
+        !document->token_count || !pointer) return -1;
+    *json = (const char *)document->json_data;
+    *tokens = (const JsonToken *)document->token_data;
+    return resolve_pointer(*json, *tokens, document->token_count, pointer);
+}
+GbsJsonValueType gbs_json_document_value_type(const GbsJsonDocument *document,
+                                               const char *pointer) {
+    const char *json;
+    const JsonToken *tokens;
+    int value = document_token(document, pointer, &json, &tokens);
+    (void)json;
+    if (value < 0) return GBS_JSON_INVALID;
+    switch (tokens[value].kind) {
+        case JT_OBJECT: return GBS_JSON_OBJECT;
+        case JT_ARRAY: return GBS_JSON_ARRAY;
+        case JT_STRING: return GBS_JSON_STRING;
+        case JT_PRIMITIVE: {
+            size_t n = tokens[value].end - tokens[value].start;
+            const char *raw = json + tokens[value].start;
+            if (n == 4 && memcmp(raw, "true", 4) == 0) return GBS_JSON_BOOLEAN;
+            if (n == 5 && memcmp(raw, "false", 5) == 0) return GBS_JSON_BOOLEAN;
+            if (n == 4 && memcmp(raw, "null", 4) == 0) return GBS_JSON_NULL;
+            return GBS_JSON_NUMBER;
+        }
+    }
+    return GBS_JSON_INVALID;
+}
+int gbs_json_document_read_string(const GbsJsonDocument *document,
+                                  const char *pointer, char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    out[0] = '\0';
+    const char *json;
+    const JsonToken *tokens;
+    int value = document_token(document, pointer, &json, &tokens);
+    int ok = value >= 0 && tokens[value].kind == JT_STRING;
+    if (ok) token_string(json, &tokens[value], out, capacity);
+    return ok;
+}
+int gbs_json_document_read_integer(const GbsJsonDocument *document,
+                                   const char *pointer, int *out) {
+    if (!out) return 0;
+    const char *json;
+    const JsonToken *tokens;
+    int value = document_token(document, pointer, &json, &tokens);
+    return value >= 0 && token_integer(json, &tokens[value], out);
+}
+int gbs_json_document_read_boolean(const GbsJsonDocument *document,
+                                   const char *pointer, int *out) {
+    if (!out) return 0;
+    const char *json;
+    const JsonToken *tokens;
+    int value = document_token(document, pointer, &json, &tokens);
+    if (value < 0 || tokens[value].kind != JT_PRIMITIVE) return 0;
+    size_t n = tokens[value].end - tokens[value].start;
+    const char *raw = json + tokens[value].start;
+    if (n == 4 && memcmp(raw, "true", 4) == 0) *out = 1;
+    else if (n == 5 && memcmp(raw, "false", 5) == 0) *out = 0;
+    else return 0;
+    return 1;
+}
+int gbs_json_document_array_length(const GbsJsonDocument *document,
+                                   const char *pointer, size_t *out) {
+    if (!out) return 0;
+    const char *json;
+    const JsonToken *tokens;
+    int array = document_token(document, pointer, &json, &tokens);
+    (void)json;
+    if (array < 0 || tokens[array].kind != JT_ARRAY) return 0;
+    size_t n = 0, i = (size_t)array + 1;
+    while (i < tokens[array].next) {
+        if (tokens[i].parent != array) return 0;
+        n++;
+        i = tokens[i].next;
+    }
+    *out = n;
+    return 1;
+}
+int gbs_json_document_array_read_string(const GbsJsonDocument *document,
+                                        const char *pointer, size_t index,
+                                        char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    out[0] = '\0';
+    const char *json;
+    const JsonToken *tokens;
+    int array = document_token(document, pointer, &json, &tokens);
+    int item = array_get(tokens, document ? document->token_count : 0, array, index);
+    int ok = item >= 0 && tokens[item].kind == JT_STRING;
+    if (ok) token_string(json, &tokens[item], out, capacity);
+    return ok;
+}
+int gbs_json_document_array_read_integer(const GbsJsonDocument *document,
+                                         const char *pointer, size_t index,
+                                         int *out) {
+    if (!out) return 0;
+    const char *json;
+    const JsonToken *tokens;
+    int array = document_token(document, pointer, &json, &tokens);
+    int item = array_get(tokens, document ? document->token_count : 0, array, index);
+    return item >= 0 && token_integer(json, &tokens[item], out);
+}
+int gbs_json_document_object_length(const GbsJsonDocument *document,
+                                    const char *pointer, size_t *out) {
+    if (!out) return 0;
+    const char *json;
+    const JsonToken *tokens;
+    int object = document_token(document, pointer, &json, &tokens);
+    (void)json;
+    if (object < 0 || tokens[object].kind != JT_OBJECT) return 0;
+    size_t n = 0, i = (size_t)object + 1;
+    while (i < tokens[object].next) {
+        int key = (int)i;
+        if (tokens[key].parent != object || tokens[key].kind != JT_STRING)
+            return 0;
+        int value = key + 1;
+        if ((size_t)value >= document->token_count || tokens[value].parent != object)
+            return 0;
+        n++;
+        i = tokens[value].next;
+    }
+    *out = n;
+    return 1;
+}
+int gbs_json_document_object_read_key(const GbsJsonDocument *document,
+                                      const char *pointer, size_t index,
+                                      char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    out[0] = '\0';
+    const char *json;
+    const JsonToken *tokens;
+    int object = document_token(document, pointer, &json, &tokens);
+    if (object < 0 || tokens[object].kind != JT_OBJECT) return 0;
+    size_t i = (size_t)object + 1;
+    while (i < tokens[object].next) {
+        int key = (int)i;
+        if (tokens[key].parent != object || tokens[key].kind != JT_STRING)
+            return 0;
+        int value = key + 1;
+        if ((size_t)value >= document->token_count || tokens[value].parent != object)
+            return 0;
+        if (index == 0) {
+            token_string(json, &tokens[key], out, capacity);
+            return 1;
+        }
+        index--;
+        i = tokens[value].next;
+    }
+    return 0;
 }

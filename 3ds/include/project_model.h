@@ -52,4 +52,46 @@ int gbs_json_write_string_path(const char *path, const char *pointer,
                                const char *value);
 int gbs_json_write_integer_path(const char *path, const char *pointer, int value);
 
+
+typedef enum {
+    GBS_JSON_INVALID = -1,
+    GBS_JSON_OBJECT = 0,
+    GBS_JSON_ARRAY = 1,
+    GBS_JSON_STRING = 2,
+    GBS_JSON_NUMBER = 3,
+    GBS_JSON_BOOLEAN = 4,
+    GBS_JSON_NULL = 5
+} GbsJsonValueType;
+
+typedef struct {
+    void *json_data;
+    void *token_data;
+    size_t json_length;
+    size_t token_count;
+} GbsJsonDocument;
+
+int gbs_json_document_open(GbsJsonDocument *document, const char *path);
+void gbs_json_document_close(GbsJsonDocument *document);
+GbsJsonValueType gbs_json_document_value_type(const GbsJsonDocument *document,
+                                               const char *pointer);
+int gbs_json_document_read_string(const GbsJsonDocument *document,
+                                  const char *pointer, char *out, size_t capacity);
+int gbs_json_document_read_integer(const GbsJsonDocument *document,
+                                   const char *pointer, int *out);
+int gbs_json_document_read_boolean(const GbsJsonDocument *document,
+                                   const char *pointer, int *out);
+int gbs_json_document_array_length(const GbsJsonDocument *document,
+                                   const char *pointer, size_t *out);
+int gbs_json_document_array_read_string(const GbsJsonDocument *document,
+                                        const char *pointer, size_t index,
+                                        char *out, size_t capacity);
+int gbs_json_document_array_read_integer(const GbsJsonDocument *document,
+                                         const char *pointer, size_t index,
+                                         int *out);
+int gbs_json_document_object_length(const GbsJsonDocument *document,
+                                    const char *pointer, size_t *out);
+int gbs_json_document_object_read_key(const GbsJsonDocument *document,
+                                      const char *pointer, size_t index,
+                                      char *out, size_t capacity);
+
 #endif
