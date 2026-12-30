@@ -305,3 +305,140 @@ const GbsResource *gbs_project_find_id(const GbsProject *p, const char *id) {
         if (strcmp(p->resources[i].id,id)==0) return &p->resources[i];
     return NULL;
 }
+
+static int read_json_document(const char *path, char **json, size_t *length,
+                              JsonToken **tokens, size_t *count) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long n = ftell(f);
+    if (n < 2 || (unsigned long)n > JSON_MAX_BYTES ||
+        fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
+    char *data = malloc((size_t)n + 1);
+    if (!data) { fclose(f); return 0; }
+    size_t got = fread(data, 1, (size_t)n, f);
+    int ok = got == (size_t)n && !ferror(f);
+    fclose(f);
+    if (!ok || !parse_json(data, got, tokens, count)) {
+        free(data); return 0;
+    }
+    data[got] = '\0';
+    *json = data; *length = got;
+    return 1;
+}
+int gbs_json_read_string(const char *path, const char *key,
+                         char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    out[0] = '\0';
+    char *json = NULL; size_t length = 0, count = 0;
+    JsonToken *tokens = NULL;
+    if (!read_json_document(path, &json, &length, &tokens, &count)) return 0;
+    int value = object_get(json, tokens, count, 0, key);
+    int ok = value >= 0 && tokens[value].kind == JT_STRING;
+    if (ok) token_string(json, &tokens[value], out, capacity);
+    free(tokens); free(json);
+    return ok;
+}
+int gbs_json_read_integer(const char *path, const char *key, int *out) {
+    if (!out) return 0;
+    char *json = NULL; size_t length = 0, count = 0;
+    JsonToken *tokens = NULL;
+    if (!read_json_document(path, &json, &length, &tokens, &count)) return 0;
+    int value = object_get(json, tokens, count, 0, key);
+    int ok = value >= 0 && tokens[value].kind == JT_PRIMITIVE;
+    if (ok) {
+        char number[32]; size_t n = tokens[value].end - tokens[value].start;
+        if (n == 0 || n >= sizeof(number)) ok = 0;
+        else {
+            memcpy(number, json + tokens[value].start, n); number[n] = '\0';
+            char *end = NULL; long parsed = strtol(number, &end, 10);
+            if (!end || *end || parsed < -2147483647L-1 || parsed > 2147483647L)
+                ok = 0;
+            else *out = (int)parsed;
+        }
+    }
+    free(tokens); free(json);
+    return ok;
+}
+static int write_json_field(const char *path, const char *key,
+                            const char *encoded_value) {
+    if (!path || !key || !*key || !encoded_value) return 0;
+    char *json = NULL; size_t length = 0, count = 0;
+    JsonToken *tokens = NULL;
+    if (!read_json_document(path, &json, &length, &tokens, &count)) return 0;
+    if (tokens[0].kind != JT_OBJECT) { free(tokens); free(json); return 0; }
+    int value = object_get(json, tokens, count, 0, key);
+    size_t replace_start, replace_end;
+    if (value >= 0) {
+        replace_start = tokens[value].start;
+        replace_end = tokens[value].end;
+        if (tokens[value].kind == JT_STRING) {
+            replace_start--;
+            replace_end++;
+        }
+    } else {
+        replace_start = tokens[0].end - 1;
+        replace_end = replace_start;
+    }
+    size_t encoded_len = strlen(encoded_value);
+    size_t key_len = strlen(key);
+    size_t insert_extra = value < 0 ? key_len + 4 : 0;
+    size_t new_length = replace_start + encoded_len + insert_extra +
+                        (length - replace_end);
+    if (new_length > JSON_MAX_BYTES + 1024) {
+        free(tokens); free(json); return 0;
+    }
+    char *output = malloc(new_length + 1);
+    if (!output) { free(tokens); free(json); return 0; }
+    memcpy(output, json, replace_start);
+    size_t at = replace_start;
+    if (value < 0) {
+        int has_members = tokens[0].next > 1;
+        if (has_members) output[at++] = ',';
+        output[at++] = '"';
+        memcpy(output + at, key, key_len); at += key_len;
+        output[at++] = '"'; output[at++] = ':';
+    }
+    memcpy(output + at, encoded_value, encoded_len); at += encoded_len;
+    memcpy(output + at, json + replace_end, length - replace_end);
+    at += length - replace_end;
+    output[at] = '\0';
+    free(tokens); free(json);
+    char temporary[GBS_MODEL_PATH_CAP + 16];
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) {
+        free(output); return 0;
+    }
+    FILE *f = fopen(temporary, "wb");
+    if (!f) { free(output); return 0; }
+    int ok = fwrite(output, 1, at, f) == at;
+    if (fclose(f) != 0) ok = 0;
+    if (ok) ok = rename(temporary, path) == 0;
+    if (!ok) remove(temporary);
+    free(output);
+    return ok;
+}
+int gbs_json_write_string(const char *path, const char *key, const char *value) {
+    if (!value) return 0;
+    size_t n = strlen(value);
+    if (n > JSON_MAX_BYTES / 2) return 0;
+    char *encoded = malloc(n * 6 + 3);
+    if (!encoded) return 0;
+    size_t at = 0; encoded[at++] = '"';
+    for (size_t i=0;i<n;i++) {
+        unsigned char c=(unsigned char)value[i];
+        if (c=='"' || c=='\\') { encoded[at++]='\\'; encoded[at++]=(char)c; }
+        else if (c=='\n') { encoded[at++]='\\'; encoded[at++]='n'; }
+        else if (c=='\r') { encoded[at++]='\\'; encoded[at++]='r'; }
+        else if (c=='\t') { encoded[at++]='\\'; encoded[at++]='t'; }
+        else if (c<0x20) { free(encoded); return 0; }
+        else encoded[at++]=(char)c;
+    }
+    encoded[at++]='"'; encoded[at]='\0';
+    int ok=write_json_field(path,key,encoded);
+    free(encoded); return ok;
+}
+int gbs_json_write_integer(const char *path, const char *key, int value) {
+    char number[32];
+    snprintf(number,sizeof(number),"%d",value);
+    return write_json_field(path,key,number);
+}

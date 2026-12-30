@@ -33,5 +33,9 @@ int gbs_project_open(const char *project_root, GbsProject *project);
 const GbsResource *gbs_project_resource(const GbsProject *project, size_t index);
 size_t gbs_project_count_type(const GbsProject *project, const char *type);
 const GbsResource *gbs_project_find_id(const GbsProject *project, const char *id);
+int gbs_json_read_string(const char *path, const char *key, char *out, size_t capacity);
+int gbs_json_read_integer(const char *path, const char *key, int *out);
+int gbs_json_write_string(const char *path, const char *key, const char *value);
+int gbs_json_write_integer(const char *path, const char *key, int value);
 
 #endif
