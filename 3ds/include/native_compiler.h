@@ -7,6 +7,9 @@ typedef struct {
     size_t backgrounds_total;
     size_t backgrounds_compiled;
     size_t backgrounds_failed;
+    size_t tilesets_total;
+    size_t tilesets_compiled;
+    size_t tilesets_failed;
 } GbsNativeCompileReport;
 
 /*
@@ -19,5 +22,14 @@ int gbs_compile_project_backgrounds(const char *project_root,
                                     const char *build_root,
                                     GbsNativeCompileReport *report,
                                     char *error, size_t error_capacity);
+
+/*
+ * Compile every project tileset PNG to its original GBVM tileset_t C/header.
+ * Empty tileset collections are valid and produce no output files.
+ */
+int gbs_compile_project_tilesets(const char *project_root,
+                                 const char *build_root,
+                                 GbsNativeCompileReport *report,
+                                 char *error, size_t error_capacity);
 
 #endif

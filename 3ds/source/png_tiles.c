@@ -781,3 +781,51 @@ int gbs_read_png_tile_sheet(const char *png_path, uint16_t *tiles_wide,
     set_error(error, error_capacity, "");
     return 1;
 }
+
+
+/*
+ * Emit a project tileset as the exact GBVM tileset_t structure. Tile ordering
+ * is kept unchanged because scene tile references address the source image's
+ * row-major tile indexes.
+ */
+int gbs_write_png_tileset_data(const char *build_root, const char *symbol,
+                               const char *name, const uint8_t *tile_data,
+                               size_t tile_count,
+                               char *error, size_t error_capacity) {
+    if (!build_root || !valid_symbol(symbol) || !tile_data || !tile_count ||
+        tile_count > UINT16_MAX || tile_count > SIZE_MAX / GBS_GB_TILE_BYTES) {
+        set_error(error, error_capacity, "Invalid tileset writer arguments");
+        return 0;
+    }
+
+    char source_dir[GBS_BUILD_PATH_CAP], include_dir[GBS_BUILD_PATH_CAP];
+    if (snprintf(source_dir, sizeof(source_dir), "%s/src/data", build_root) >=
+            (int)sizeof(source_dir) ||
+        snprintf(include_dir, sizeof(include_dir), "%s/include/data", build_root) >=
+            (int)sizeof(include_dir)) {
+        set_error(error, error_capacity, "Generated build directory path is too long");
+        return 0;
+    }
+    if (!ensure_directory_tree(source_dir) || !ensure_directory_tree(include_dir)) {
+        set_error(error, error_capacity, "Could not create GBVM generated data folders");
+        return 0;
+    }
+
+    char path[GBS_BUILD_PATH_CAP];
+    if (!build_output_path(path, sizeof(path), source_dir, "", symbol, "c") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol,.name=name,.data=tile_data,
+            .length=tile_count*GBS_GB_TILE_BYTES,.tile_count=tile_count,.type=0})) {
+        set_error(error, error_capacity, "Could not write GBVM tileset C source");
+        return 0;
+    }
+    if (!build_output_path(path, sizeof(path), include_dir, "", symbol, "h") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol,.name=name,.length=SIZE_MAX-1u,.type=2})) {
+        set_error(error, error_capacity, "Could not write GBVM tileset header");
+        return 0;
+    }
+
+    set_error(error, error_capacity, "");
+    return 1;
+}

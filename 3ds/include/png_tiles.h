@@ -66,4 +66,10 @@ int gbs_write_png_background_data(const char *build_root, const char *symbol,
                                   int is_color,
                                   char *error, size_t error_capacity);
 
+/* Emit one GBVM tileset_t resource from an unchanged row-major tile stream. */
+int gbs_write_png_tileset_data(const char *build_root, const char *symbol,
+                               const char *name, const uint8_t *tile_data,
+                               size_t tile_count,
+                               char *error, size_t error_capacity);
+
 #endif
