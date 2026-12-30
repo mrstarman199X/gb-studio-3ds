@@ -1,6 +1,7 @@
 #include "project_browser.h"
 #include "sprite_editor.h"
 #include "audio_recorder.h"
+#include "project_model.h"
 
 #include <dirent.h>
 #include <ctype.h>
@@ -138,54 +139,38 @@ static void inspect_selected_project(PrintConsole *top_console,
     if (project_count == 0) return;
 
     const ProjectEntry *project = &projects[selected_project];
-    FILE *file = fopen(project->project_file, "rb");
-    if (!file) {
-        browser_message = "Could not open this project's metadata file.";
-        return;
-    }
-
-    char json[8192];
-    size_t bytes = fread(json, 1, sizeof(json) - 1, file);
-    json[bytes] = '\0';
-    fclose(file);
-
-    char name[PROJECT_NAME_LENGTH] = "Unknown";
-    char author[PROJECT_NAME_LENGTH] = "Unknown";
-    char version[32] = "Unknown";
-    read_json_string(json, "name", name, sizeof(name));
-    read_json_string(json, "author", author, sizeof(author));
-    read_json_string(json, "_version", version, sizeof(version));
-
     char project_path[PROJECT_PATH_LENGTH];
     snprintf(project_path, sizeof(project_path), "%s/%s",
              PROJECTS_PATH, project->folder);
-    char path[PROJECT_PATH_LENGTH];
-
-    snprintf(path, sizeof(path), "%s/project", project_path);
-    int resources = count_files_with_suffix(path, ".gbsres", 0);
-    snprintf(path, sizeof(path), "%s/assets/sprites", project_path);
-    int sprites = count_files_with_suffix(path, ".png", 0);
-    snprintf(path, sizeof(path), "%s/assets/backgrounds", project_path);
-    int backgrounds = count_files_with_suffix(path, ".png", 0);
-    snprintf(path, sizeof(path), "%s/assets/sounds", project_path);
-    int sounds = count_files_with_suffix(path, ".wav", 0);
-    snprintf(path, sizeof(path), "%s/assets/music", project_path);
-    int music = count_files_with_suffix(path, ".uge", 0) +
-                count_files_with_suffix(path, ".mod", 0);
+    GbsProject model;
+    if (!gbs_project_open(project_path, &model)) {
+        browser_message = "Project metadata is invalid or could not be parsed.";
+        return;
+    }
+    size_t sprites = gbs_project_count_type(&model, "sprite");
+    size_t backgrounds = gbs_project_count_type(&model, "background");
+    size_t scenes = gbs_project_count_type(&model, "scene");
+    size_t actors = gbs_project_count_type(&model, "actor");
+    size_t triggers = gbs_project_count_type(&model, "trigger");
+    size_t scripts = gbs_project_count_type(&model, "script");
+    size_t palettes = gbs_project_count_type(&model, "palette");
+    size_t music = gbs_project_count_type(&model, "music");
+    size_t fonts = gbs_project_count_type(&model, "font");
+    size_t tilesets = gbs_project_count_type(&model, "tileset");
 
     consoleSelect(top_console);
     consoleClear();
     printf("\x1b[1;1HGB STUDIO - PROJECT DETAILS");
-    printf("\x1b[3;1HName: %s", name);
-    printf("\x1b[5;1HAuthor: %s", author);
-    printf("\x1b[7;1HProject version: %s", version);
-    printf("\x1b[10;1HResources: %d", resources);
-    printf("\x1b[11;1HSprites: %d", sprites);
-    printf("\x1b[12;1HBackgrounds: %d", backgrounds);
-    printf("\x1b[13;1HSound WAVs: %d", sounds);
-    printf("\x1b[14;1HMusic tracks: %d", music);
-    printf("\x1b[17;1HProject folder:");
-    printf("\x1b[18;1H%s", project_path);
+    printf("\x1b[3;1HName: %s", model.name);
+    printf("\x1b[5;1HAuthor: %s", model.author);
+    printf("\x1b[7;1HProject version: %s", model.version);
+    printf("\x1b[10;1HResources: %lu", (unsigned long)model.resource_count);
+    printf("\x1b[11;1HSprites: %lu  Backgrounds: %lu", (unsigned long)sprites, (unsigned long)backgrounds);
+    printf("\x1b[12;1HScenes: %lu  Actors: %lu", (unsigned long)scenes, (unsigned long)actors);
+    printf("\x1b[13;1HTriggers: %lu  Scripts: %lu", (unsigned long)triggers, (unsigned long)scripts);
+    printf("\x1b[14;1HPalettes: %lu  Music: %lu", (unsigned long)palettes, (unsigned long)music);
+    printf("\x1b[15;1HFonts: %lu  Tilesets: %lu", (unsigned long)fonts, (unsigned long)tilesets);\n    printf("\x1b[16;1HInvalid resources: %lu%s", (unsigned long)model.invalid_resource_count, model.truncated ? " (index full)" : "");\n    printf("\x1b[18;1HProject folder:");
+    printf("\x1b[19;1H%s", project_path);
 
     consoleSelect(bottom_console);
     consoleClear();
