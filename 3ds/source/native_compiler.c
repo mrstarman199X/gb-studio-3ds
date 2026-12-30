@@ -5,6 +5,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
+#include <stdlib.h>
 #include <ctype.h>
 
 #define NATIVE_COMPILE_PATH_CAP 1024
@@ -142,6 +144,7 @@ int gbs_compile_project_backgrounds(const char *project_root,
         return 0;
     }
     memset(report, 0, sizeof(*report));
+    if (error && error_capacity) error[0] = '\0';
     GbsProject *project = (GbsProject *)malloc(sizeof(*project));
     if (!project) {
         compiler_error(error, error_capacity, "Not enough memory for the project resource index");
@@ -187,7 +190,7 @@ int gbs_compile_project_backgrounds(const char *project_root,
         if (strcmp(resource->type, "background") != 0) continue;
         if (!compile_one_background(project, resource, build_root,
                                     error, error_capacity)) {
-            report->backgrounds_unsupported++;
+            report->backgrounds_failed++;
             free(project);
             return 0;
         }
