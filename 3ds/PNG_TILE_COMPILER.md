@@ -1,9 +1,9 @@
 # Native PNG-to-Game-Boy tile conversion
 
-This module is the first deterministic asset-compiler unit on the native 3DS path. It uses the upstream GB Studio grayscale tile index rule (green-channel thresholds), row-major 8x8 extraction, and the Game Boy two-bitplane tile layout. Common-tileset reuse and CGB horizontal/vertical tile-flip flags follow the same lookup order as GB Studio's background image compiler.
+This is the first deterministic asset-compiler stage on the native 3DS path. It uses GB Studio's grayscale tile index rule (green-channel thresholds), row-major 8x8 extraction, Game Boy two-bitplane tile layout, common-tile reuse, and CGB horizontal/vertical tile-flip lookup order.
 
-It vendors stb_image v2.34 for PNG decoding. stb_image is public domain (the source also offers MIT terms); its original header and license notice are retained at `3ds/include/stb_image.h`. The loader is compiled PNG-only and does not use stdio internally; the wrapper limits imported PNG files to 16 MiB and dimensions to 2040x2040 before converting them.
+It vendors stb_image v2.34 as a PNG-only decoder. stb_image is public domain (the source also offers MIT terms); its original header and notice are retained at `3ds/include/stb_image.h`. The loader caps PNG imports at 16 MiB and dimensions at 2040x2040.
 
-The converter can now write a GBVM-compatible generated background resource set into `PROJECT_BUILD_ROOT/src/data` and `PROJECT_BUILD_ROOT/include/data`: tileset(s), tilemap, optional CGB attributes, and the `background_t` record. Generated C structure names and fields follow the pinned GBVM runtime's types.
+The converter can write the GBVM-compatible generated C data files for one background: tileset C/header, tilemap C/header, and a `background_t` resource record, with optional CGB bank/attribute files. The project-level entry point currently walks the project's indexed background resources and generates these files for monochrome projects with manually defined grayscale tiles. It rejects color-mode projects and auto-color backgrounds rather than losing palette information.
 
-Current scope is grayscale/manual 2bpp backgrounds. It does not yet implement GB Studio auto-color palette extraction, mixed-color palette generation, scene compressed tilemap decoding, sprite metasprites/animation, fonts, avatars, emotes, music, or the full `compileData` stage. Those remain separate compiler tasks.
+This is only the background image stage, not `compileData` or a ROM compiler. Scene tilemap layers, common-tileset relationship resolution, CGB auto-color/palettes, sprite metasprites and animation, fonts, avatars, emotes, music, sounds, script/event compilation, engine settings/plugin ejection, and full GBVM link integration remain to be ported.

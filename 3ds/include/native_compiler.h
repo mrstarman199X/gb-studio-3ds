@@ -1,0 +1,23 @@
+#ifndef GB_STUDIO_NATIVE_COMPILER_H
+#define GB_STUDIO_NATIVE_COMPILER_H
+
+#include <stddef.h>
+
+typedef struct {
+    size_t backgrounds_total;
+    size_t backgrounds_compiled;
+    size_t backgrounds_unsupported;
+} GbsNativeCompileReport;
+
+/*
+ * Compile the manual monochrome background images in a GB Studio project into
+ * the GBVM generated C data tree. This is a partial asset stage, not a full ROM
+ * build. It rejects color/auto-color projects rather than silently discarding
+ * their palette semantics.
+ */
+int gbs_compile_project_backgrounds(const char *project_root,
+                                    const char *build_root,
+                                    GbsNativeCompileReport *report,
+                                    char *error, size_t error_capacity);
+
+#endif
