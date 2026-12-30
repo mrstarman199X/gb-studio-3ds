@@ -75,7 +75,8 @@ static int walk_array(const GbsJsonDocument *document, const char *array_path,
         }
         int has_command = gbs_json_document_read_string(
             document, field_path, event.command, sizeof(event.command));
-        if (!has_command || !event.command[0]) stats->invalid_event_count++;
+        if (!has_id || !event.id[0] || !has_command || !event.command[0])
+            stats->invalid_event_count++;
         (void)has_id;
 
         char args_path[GBS_SCRIPT_MAX_PATH];
@@ -133,6 +134,10 @@ int gbs_script_walk(const char *resource_path, const char *script_pointer,
     memset(stats, 0, sizeof(*stats));
     GbsJsonDocument document;
     if (!gbs_json_document_open(&document, resource_path)) return 0;
+    if (gbs_json_document_value_type(&document, script_pointer) != GBS_JSON_ARRAY) {
+        gbs_json_document_close(&document);
+        return 0;
+    }
     int ok = walk_array(&document, script_pointer, "", 0, (size_t)-1,
                         visitor, context, stats);
     gbs_json_document_close(&document);

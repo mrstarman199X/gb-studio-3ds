@@ -866,8 +866,8 @@ int gbs_json_document_read_boolean(const GbsJsonDocument *document,
 int gbs_json_document_array_length(const GbsJsonDocument *document,
                                    const char *pointer, size_t *out) {
     if (!out) return 0;
-    const char *json;
-    const JsonToken *tokens;
+    const char *json = NULL;
+    const JsonToken *tokens = NULL;
     int array = document_token(document, pointer, &json, &tokens);
     (void)json;
     if (array < 0 || tokens[array].kind != JT_ARRAY) return 0;
@@ -885,8 +885,8 @@ int gbs_json_document_array_read_string(const GbsJsonDocument *document,
                                         char *out, size_t capacity) {
     if (!out || !capacity) return 0;
     out[0] = '\0';
-    const char *json;
-    const JsonToken *tokens;
+    const char *json = NULL;
+    const JsonToken *tokens = NULL;
     int array = document_token(document, pointer, &json, &tokens);
     int item = array_get(tokens, document ? document->token_count : 0, array, index);
     int ok = item >= 0 && tokens[item].kind == JT_STRING;
@@ -897,8 +897,8 @@ int gbs_json_document_array_read_integer(const GbsJsonDocument *document,
                                          const char *pointer, size_t index,
                                          int *out) {
     if (!out) return 0;
-    const char *json;
-    const JsonToken *tokens;
+    const char *json = NULL;
+    const JsonToken *tokens = NULL;
     int array = document_token(document, pointer, &json, &tokens);
     int item = array_get(tokens, document ? document->token_count : 0, array, index);
     return item >= 0 && token_integer(json, &tokens[item], out);
