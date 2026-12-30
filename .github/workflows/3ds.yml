@@ -27,7 +27,13 @@ jobs:
         working-directory: 3ds
         run: python3 tests/validate_template.py
 
-      - name: Run host-side Game Boy emulator smoke test\n        working-directory: 3ds\n        run: |\n          gcc -std=c99 -O2 -DENABLE_SOUND=0 tests/emulator_smoke.c -o /tmp/gb-emulator-smoke\n          /tmp/gb-emulator-smoke\n\n      - name: Verify devkitPro toolchain
+      - name: Run host-side Game Boy emulator smoke test
+        working-directory: 3ds
+        run: |
+          gcc -std=c99 -O2 -DENABLE_SOUND=0 tests/emulator_smoke.c -o /tmp/gb-emulator-smoke
+          /tmp/gb-emulator-smoke
+
+      - name: Verify devkitPro toolchain
         run: |
           test -n "$DEVKITPRO"
           test -n "$DEVKITARM"

@@ -77,6 +77,7 @@ static int load_rom(const char *path) {
     emu.rom_size = (size_t)n;
     int ok = fread(emu.rom, 1, emu.rom_size, f) == emu.rom_size;
     fclose(f);
+    if (!ok) { free(emu.rom); emu.rom = NULL; emu.rom_size = 0; }
     return ok;
 }
 static void load_save(void) {
@@ -120,7 +121,7 @@ static int enter_path(char *path, size_t cap) {
 static void status(PrintConsole *bottom, const char *title, const char *line) {
     consoleSelect(bottom); consoleClear();
     printf("GB STUDIO - GAME BOY TESTER\n\n%s\n\n%s\n\n", title, line);
-    printf("D-pad: move    A/B: buttons\nY: Select    X: Reset\nSTART: Pause/Resume\nB: Exit\n\n");
+    printf("D-pad: move    A/B: buttons\nY: Select    X: Reset\nSTART: Pause/Resume\nL: Exit\n\n");
     printf("Walnut-CGB DMG/CGB core\nCartridge save RAM: %lu bytes\n",
            (unsigned long)emu.ram_size);
 }
