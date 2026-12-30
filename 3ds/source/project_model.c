@@ -1,0 +1,307 @@
+#include "project_model.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#define JSON_MAX_BYTES (2u * 1024u * 1024u)
+#define JSON_MAX_TOKENS 32768
+#define JSON_MAX_DEPTH 48
+#define MODEL_MAX_PATH 768
+
+typedef enum { JT_OBJECT, JT_ARRAY, JT_STRING, JT_PRIMITIVE } JsonKind;
+typedef struct {
+    JsonKind kind;
+    size_t start, end, next;
+    int parent;
+} JsonToken;
+typedef struct {
+    const char *source;
+    size_t length, position, count;
+    JsonToken *tokens;
+    int failed;
+} JsonParser;
+
+static void skip_space(JsonParser *p) {
+    while (p->position < p->length &&
+           (p->source[p->position] == ' ' || p->source[p->position] == '\n' ||
+            p->source[p->position] == '\r' || p->source[p->position] == '\t'))
+        p->position++;
+}
+static int add_token(JsonParser *p, JsonKind kind, size_t start, int parent) {
+    if (p->count >= JSON_MAX_TOKENS) { p->failed = 1; return -1; }
+    size_t n = p->count++;
+    p->tokens[n].kind = kind;
+    p->tokens[n].start = start;
+    p->tokens[n].end = start;
+    p->tokens[n].next = n + 1;
+    p->tokens[n].parent = parent;
+    return (int)n;
+}
+static int parse_value(JsonParser *p, int parent, unsigned depth);
+static int parse_string(JsonParser *p, int parent) {
+    if (p->source[p->position] != '"') return -1;
+    size_t start = ++p->position;
+    int token = add_token(p, JT_STRING, start, parent);
+    if (token < 0) return -1;
+    while (p->position < p->length) {
+        char c = p->source[p->position++];
+        if (c == '"') {
+            p->tokens[token].end = p->position - 1;
+            p->tokens[token].next = p->count;
+            return token;
+        }
+        if ((unsigned char)c < 0x20) { p->failed = 1; return -1; }
+        if (c == '\\') {
+            if (p->position >= p->length) { p->failed = 1; return -1; }
+            char e = p->source[p->position++];
+            if (e == 'u') {
+                for (int i = 0; i < 4; i++) {
+                    if (p->position >= p->length ||
+                        !isxdigit((unsigned char)p->source[p->position++])) {
+                        p->failed = 1; return -1;
+                    }
+                }
+            } else if (!strchr("\"\\/bfnrt", e)) {
+                p->failed = 1; return -1;
+            }
+        }
+    }
+    p->failed = 1;
+    return -1;
+}
+static int parse_value(JsonParser *p, int parent, unsigned depth) {
+    if (depth > JSON_MAX_DEPTH || p->position >= p->length) {
+        p->failed = 1; return -1;
+    }
+    skip_space(p);
+    if (p->position >= p->length) { p->failed = 1; return -1; }
+    char c = p->source[p->position];
+    if (c == '"') return parse_string(p, parent);
+    if (c == '{' || c == '[') {
+        JsonKind kind = c == '{' ? JT_OBJECT : JT_ARRAY;
+        int token = add_token(p, kind, p->position++, parent);
+        if (token < 0) return -1;
+        skip_space(p);
+        char close = c == '{' ? '}' : ']';
+        if (p->position < p->length && p->source[p->position] == close) {
+            p->position++;
+        } else {
+            for (;;) {
+                skip_space(p);
+                if (kind == JT_OBJECT) {
+                    if (p->position >= p->length || p->source[p->position] != '"') {
+                        p->failed = 1; return -1;
+                    }
+                    if (parse_string(p, token) < 0) return -1;
+                    skip_space(p);
+                    if (p->position >= p->length || p->source[p->position++] != ':') {
+                        p->failed = 1; return -1;
+                    }
+                }
+                if (parse_value(p, token, depth + 1) < 0) return -1;
+                skip_space(p);
+                if (p->position >= p->length) { p->failed = 1; return -1; }
+                char separator = p->source[p->position++];
+                if (separator == close) break;
+                if (separator != ',') { p->failed = 1; return -1; }
+            }
+        }
+        p->tokens[token].end = p->position;
+        p->tokens[token].next = p->count;
+        return token;
+    }
+    size_t start = p->position;
+    while (p->position < p->length) {
+        c = p->source[p->position];
+        if (c == ',' || c == ']' || c == '}' || c == ' ' ||
+            c == '\n' || c == '\r' || c == '\t') break;
+        p->position++;
+    }
+    if (p->position == start) { p->failed = 1; return -1; }
+    int token = add_token(p, JT_PRIMITIVE, start, parent);
+    if (token < 0) return -1;
+    p->tokens[token].end = p->position;
+    p->tokens[token].next = p->count;
+    return token;
+}
+static int parse_json(const char *json, size_t length, JsonToken **out,
+                      size_t *token_count) {
+    JsonParser p;
+    memset(&p, 0, sizeof(p));
+    p.source = json; p.length = length;
+    p.tokens = calloc(JSON_MAX_TOKENS, sizeof(JsonToken));
+    if (!p.tokens) return 0;
+    skip_space(&p);
+    int root = parse_value(&p, -1, 0);
+    skip_space(&p);
+    if (root != 0 || p.failed || p.position != p.length) {
+        free(p.tokens); return 0;
+    }
+    *out = p.tokens; *token_count = p.count;
+    return 1;
+}
+static int token_equal(const char *json, const JsonToken *t, const char *s) {
+    size_t n = strlen(s);
+    return t->kind == JT_STRING && t->end - t->start == n &&
+           memcmp(json + t->start, s, n) == 0;
+}
+static int object_get(const char *json, const JsonToken *tokens,
+                      size_t count, int object, const char *key) {
+    if (object < 0 || (size_t)object >= count ||
+        tokens[object].kind != JT_OBJECT) return -1;
+    size_t i = (size_t)object + 1;
+    while (i < tokens[object].next) {
+        int k = (int)i;
+        if (tokens[k].parent != object || tokens[k].kind != JT_STRING) return -1;
+        int v = k + 1;
+        if ((size_t)v >= count || tokens[v].parent != object) return -1;
+        if (token_equal(json, &tokens[k], key)) return v;
+        i = tokens[v].next;
+    }
+    return -1;
+}
+static void token_string(const char *json, const JsonToken *t,
+                         char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = '\0';
+    if (!t || t->kind != JT_STRING) return;
+    size_t w = 0;
+    for (size_t i = t->start; i < t->end && w + 1 < cap; i++) {
+        char c = json[i];
+        if (c == '\\' && i + 1 < t->end) {
+            char e = json[++i];
+            switch (e) {
+                case '"': case '\\': case '/': c = e; break;
+                case 'b': c = '\b'; break;
+                case 'f': c = '\f'; break;
+                case 'n': c = '\n'; break;
+                case 'r': c = '\r'; break;
+                case 't': c = '\t'; break;
+                case 'u': c = '?'; i += 4; break;
+                default: c = e; break;
+            }
+        }
+        out[w++] = c;
+    }
+    out[w] = '\0';
+}
+static void read_field(const char *json, const JsonToken *tokens, size_t count,
+                       int root, const char *key, char *out, size_t cap) {
+    int value = object_get(json, tokens, count, root, key);
+    if (value >= 0) token_string(json, &tokens[value], out, cap);
+}
+static int parse_resource_file(const char *path, GbsResource *resource) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long length = ftell(f);
+    if (length < 2 || (unsigned long)length > JSON_MAX_BYTES ||
+        fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
+    char *json = malloc((size_t)length + 1);
+    if (!json) { fclose(f); return 0; }
+    size_t bytes = fread(json, 1, (size_t)length, f);
+    int ok = bytes == (size_t)length && !ferror(f);
+    fclose(f);
+    if (!ok) { free(json); return 0; }
+    json[bytes] = '\0';
+    JsonToken *tokens = NULL; size_t count = 0;
+    ok = parse_json(json, bytes, &tokens, &count);
+    if (ok && tokens[0].kind == JT_OBJECT) {
+        read_field(json,tokens,count,0,"_resourceType",resource->type,sizeof(resource->type));
+        read_field(json,tokens,count,0,"id",resource->id,sizeof(resource->id));
+        read_field(json,tokens,count,0,"name",resource->name,sizeof(resource->name));
+        read_field(json,tokens,count,0,"filename",resource->filename,sizeof(resource->filename));
+    } else ok = 0;
+    free(tokens); free(json);
+    if (ok) {
+        snprintf(resource->path, sizeof(resource->path), "%s", path);
+        resource->file_size = (unsigned long)length;
+        resource->valid_json = 1;
+    }
+    return ok;
+}
+static int has_suffix(const char *name, const char *suffix) {
+    size_t a = strlen(name), b = strlen(suffix);
+    return a >= b && strcasecmp(name + a - b, suffix) == 0;
+}
+static void scan_resources(const char *path, GbsProject *project, unsigned depth) {
+    if (depth > 12 || project->resource_count >= GBS_MODEL_MAX_RESOURCES) {
+        project->truncated = 1; return;
+    }
+    DIR *dir = opendir(path);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        char child[MODEL_MAX_PATH];
+        int n = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+        if (n < 0 || (size_t)n >= sizeof(child)) continue;
+        struct stat st;
+        if (stat(child, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            scan_resources(child, project, depth + 1);
+        } else if (S_ISREG(st.st_mode) && has_suffix(entry->d_name, ".gbsres")) {
+            GbsResource item;
+            memset(&item, 0, sizeof(item));
+            if (parse_resource_file(child, &item)) {
+                project->resources[project->resource_count++] = item;
+            } else project->invalid_resource_count++;
+            if (project->resource_count >= GBS_MODEL_MAX_RESOURCES) {
+                project->truncated = 1; break;
+            }
+        }
+    }
+    closedir(dir);
+}
+int gbs_project_open(const char *root, GbsProject *project) {
+    if (!root || !project) return 0;
+    memset(project, 0, sizeof(*project));
+    snprintf(project->root, sizeof(project->root), "%s", root);
+    char path[MODEL_MAX_PATH];
+    if (snprintf(path, sizeof(path), "%s/project.gbsproj", root) >= (int)sizeof(path))
+        return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char *json = malloc(JSON_MAX_BYTES + 1);
+    if (!json) { fclose(f); return 0; }
+    size_t bytes = fread(json, 1, JSON_MAX_BYTES, f);
+    int io_ok = !ferror(f) && feof(f);
+    fclose(f);
+    JsonToken *tokens = NULL; size_t count = 0;
+    if (io_ok && parse_json(json, bytes, &tokens, &count) &&
+        tokens[0].kind == JT_OBJECT) {
+        read_field(json,tokens,count,0,"name",project->name,sizeof(project->name));
+        read_field(json,tokens,count,0,"author",project->author,sizeof(project->author));
+        read_field(json,tokens,count,0,"_version",project->version,sizeof(project->version));
+        project->metadata_valid = project->name[0] != '\0';
+    }
+    free(tokens); free(json);
+    if (!project->metadata_valid) return 0;
+    char project_dir[MODEL_MAX_PATH], assets_dir[MODEL_MAX_PATH];
+    snprintf(project_dir, sizeof(project_dir), "%s/project", root);
+    snprintf(assets_dir, sizeof(assets_dir), "%s/assets", root);
+    scan_resources(project_dir, project, 0);
+    scan_resources(assets_dir, project, 0);
+    return 1;
+}
+const GbsResource *gbs_project_resource(const GbsProject *p, size_t i) {
+    return p && i < p->resource_count ? &p->resources[i] : NULL;
+}
+size_t gbs_project_count_type(const GbsProject *p, const char *type) {
+    size_t n = 0;
+    if (!p || !type) return 0;
+    for (size_t i=0;i<p->resource_count;i++)
+        if (strcmp(p->resources[i].type,type)==0) n++;
+    return n;
+}
+const GbsResource *gbs_project_find_id(const GbsProject *p, const char *id) {
+    if (!p || !id || !*id) return NULL;
+    for (size_t i=0;i<p->resource_count;i++)
+        if (strcmp(p->resources[i].id,id)==0) return &p->resources[i];
+    return NULL;
+}
