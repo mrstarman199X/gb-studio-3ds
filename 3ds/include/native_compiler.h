@@ -6,7 +6,7 @@
 typedef struct {
     size_t backgrounds_total;
     size_t backgrounds_compiled;
-    size_t backgrounds_unsupported;
+    size_t backgrounds_failed;
 } GbsNativeCompileReport;
 
 /*
