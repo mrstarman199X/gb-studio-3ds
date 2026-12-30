@@ -43,8 +43,8 @@ static int read_string_array(const GbsJsonDocument *document,
                              size_t expected) {
     size_t count = 0;
     if (!gbs_json_document_array_length(document, pointer, &count) ||
-        count < expected || count > 8) return 0;
-    for (size_t i = 0; i < expected; i++) {
+        count > 8) return 0;
+    for (size_t i = 0; i < count && i < expected; i++) {
         char item_pointer[128];
         if (snprintf(item_pointer, sizeof(item_pointer), "%s/%lu",
                      pointer, (unsigned long)i) >= (int)sizeof(item_pointer) ||
@@ -266,20 +266,12 @@ int gbs_compile_project_palettes(const char *project_root,
     }
 
     size_t scene_count = gbs_project_count_type(project, "scene");
-    if (scene_count > PALETTE_INDEX_LIMIT) {
-        free(project);
-        gbs_json_document_close(&settings);
-        palette_error(error, error_capacity, "Too many scenes for the native palette index table");
-        return 0;
-    }
-    ScenePaletteMapping *mappings = scene_count
-        ? (ScenePaletteMapping *)calloc(scene_count, sizeof(*mappings)) : NULL;
     NativePalette *palettes = scene_count
         ? (NativePalette *)calloc(scene_count * 2u, sizeof(*palettes)) : NULL;
     uint8_t *bg_indexes = scene_count ? (uint8_t *)calloc(scene_count, 1u) : NULL;
     uint8_t *actor_indexes = scene_count ? (uint8_t *)calloc(scene_count, 1u) : NULL;
-    if (scene_count && (!mappings || !palettes || !bg_indexes || !actor_indexes)) {
-        free(mappings); free(palettes); free(bg_indexes); free(actor_indexes);
+    if (scene_count && (!palettes || !bg_indexes || !actor_indexes)) {
+        free(palettes); free(bg_indexes); free(actor_indexes);
         free(project); gbs_json_document_close(&settings);
         palette_error(error, error_capacity, "Not enough memory for scene palette tables");
         return 0;
@@ -294,13 +286,33 @@ int gbs_compile_project_palettes(const char *project_root,
             report->palettes_failed++;
             goto fail;
         }
-        char symbol[PALETTE_TEXT_CAP] = "";
-        if (!gbs_json_document_read_string(&scene, "/symbol", symbol, sizeof(symbol)) ||
-            !palette_valid_symbol(symbol)) {
-            gbs_json_document_close(&scene);
-            report->palettes_failed++;
-            palette_error(error, error_capacity, "Scene palette source has an invalid symbol");
-            goto fail;
+        /*
+         * Auto-color image backgrounds derive palette colors from image pixels
+         * in GB Studio. Do not silently replace them with the manual palette.
+         */
+        if (is_color &&
+            gbs_json_document_value_type(&scene, "/tilemap") != GBS_JSON_OBJECT) {
+            char background_id[GBS_MODEL_TEXT_CAP] = "";
+            (void)gbs_json_document_read_string(&scene, "/backgroundId",
+                                                background_id, sizeof(background_id));
+            const GbsResource *background =
+                gbs_project_find_id(project, background_id);
+            if (background && strcmp(background->type, "background") == 0) {
+                GbsJsonDocument background_doc;
+                if (gbs_json_document_open(&background_doc, background->path)) {
+                    int auto_color = 0;
+                    (void)gbs_json_document_read_boolean(&background_doc,
+                                                         "/autoColor", &auto_color);
+                    gbs_json_document_close(&background_doc);
+                    if (auto_color) {
+                        gbs_json_document_close(&scene);
+                        report->palettes_failed++;
+                        palette_error(error, error_capacity,
+                            "Auto-color background palettes require the unported pixel palette extractor");
+                        goto fail;
+                    }
+                }
+            }
         }
         NativePalette candidate;
         unsigned bg_index = 0, actor_index = 0;
@@ -313,12 +325,6 @@ int gbs_compile_project_palettes(const char *project_root,
             palette_error(error, error_capacity, "Could not resolve or deduplicate a scene palette");
             goto fail;
         }
-        snprintf(mappings[scene_index].scene_id, sizeof(mappings[scene_index].scene_id),
-                 "%s", resource->id);
-        snprintf(mappings[scene_index].scene_symbol, sizeof(mappings[scene_index].scene_symbol),
-                 "%s", symbol);
-        mappings[scene_index].background_index = bg_index;
-        mappings[scene_index].actor_index = actor_index;
         bg_indexes[scene_index] = (uint8_t)bg_index;
         actor_indexes[scene_index] = (uint8_t)actor_index;
         scene_index++;
@@ -352,13 +358,13 @@ int gbs_compile_project_palettes(const char *project_root,
         }
     }
     report->palette_scene_mappings = scene_count;
-    free(mappings); free(palettes); free(bg_indexes); free(actor_indexes);
+    free(palettes); free(bg_indexes); free(actor_indexes);
     free(project); gbs_json_document_close(&settings);
     palette_error(error, error_capacity, "");
     return 1;
 
 fail:
-    free(mappings); free(palettes); free(bg_indexes); free(actor_indexes);
+    free(palettes); free(bg_indexes); free(actor_indexes);
     free(project); gbs_json_document_close(&settings);
     if (error && error_capacity && !error[0])
         palette_error(error, error_capacity, "Scene palette compilation failed");
