@@ -302,7 +302,7 @@ int gbs_compile_project_tilesets(const char *project_root,
     report->tilesets_total = 0;
     report->tilesets_compiled = 0;
     report->tilesets_failed = 0;
-    if (error && error_capacity) error[0] = '\\0';
+    if (error && error_capacity) error[0] = '\0';
 
     GbsProject *project = (GbsProject *)malloc(sizeof(*project));
     if (!project) {

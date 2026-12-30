@@ -13,6 +13,9 @@ typedef struct {
     size_t scene_tilemaps_total;
     size_t scene_tilemaps_compiled;
     size_t scene_tilemaps_failed;
+    size_t scene_tilemaps_total;
+    size_t scene_tilemaps_compiled;
+    size_t scene_tilemaps_failed;
 } GbsNativeCompileReport;
 
 /*
@@ -39,6 +42,15 @@ int gbs_compile_project_tilesets(const char *project_root,
  * Compile scenes with layered tilemaps into GBVM background_t data. This
  * initial native scene pass supports monochrome/manual grayscale tile data;
  * CGB scene attributes and palette extraction remain a separate stage.
+ */
+int gbs_compile_project_scene_tilemaps(const char *project_root,
+                                       const char *build_root,
+                                       GbsNativeCompileReport *report,
+                                       char *error, size_t error_capacity);
+
+/*
+ * Compile compressed scene tilemap layers to the original GBVM background_t
+ * resources. This consumes GB Studio's native .gbsres layer and tileset data.
  */
 int gbs_compile_project_scene_tilemaps(const char *project_root,
                                        const char *build_root,
