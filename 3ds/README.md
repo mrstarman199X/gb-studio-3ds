@@ -34,9 +34,10 @@ An existing project is recognized when it is in its own folder and contains a ma
 
 - Native application startup and separate top/bottom screen UI, using the original GB Studio 48×48 icon.
 - D-pad, buttons, and touchscreen menu navigation.
-- SD-card project browser that finds standard GB Studio project folders, reads their `.gbsproj` metadata, and counts common resource/asset files.
+- SD-card project browser that finds standard GB Studio project folders and loads a bounded native JSON index of `.gbsres` resources, including scene, actor, trigger, script, sprite, background, palette, music, font, and tileset resources.
 - Blank-project creation from the original GB Studio blank template embedded in the homebrew RomFS; it writes a normal named `.gbsproj` project folder to the SD card.
-- A native 16×16, four-color sprite editor with D-pad/touch input, up to four animation frames, loop preview, and PNG plus matching `.gbsres` metadata export directly into a selected project's `assets/sprites` folder.
+- A native 16×16, four-color sprite authoring tool with D-pad/touch input, up to four animation frames, loop preview, and PNG plus matching `.gbsres` metadata export directly into a selected project's `assets/sprites` folder.
+- Native scene, actor, and trigger resource editors, plus a project settings editor. They update the original GB Studio JSON resources and preserve unmodified fields.
 - A built-in Game Boy/Game Boy Color ROM tester using the vendored Walnut-CGB emulation core; it accepts a ROM path, renders the emulated display on the top screen, maps 3DS controls, and preserves cartridge RAM in a sibling `.sav` file. This first integration is still awaiting CI compilation and accuracy testing.
 - A 3DS microphone recorder using libctru's MIC service, with adjustable start/end trimming and preview.
 - Captured audio preview through CSND.
@@ -50,7 +51,7 @@ GitHub Actions has successfully cross-compiled the `.3dsx`, `.elf`, and `.smdh` 
 
 ## Not connected yet
 
-Multi-state/directional animation editing, importing and editing existing sprite images, the complete GB Studio renderer/editor, the original ROM build pipeline, on-device project compilation, emulator audio, a browsable ROM picker, and automated gameplay assertions still need to be completed. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into the full editor.
+Multi-state/directional animation editing, importing and editing existing sprite images, the complete GB Studio renderer/editor, the original `compileData` pipeline, complete event/script editing and compilation, background/tileset editing, on-device GBDK execution, emulator audio, and a browsable ROM picker still need to be completed. The project browser now indexes original resources and opens initial native editors for scenes, actors, triggers, and project settings, but it does not yet load a project into the complete GB Studio editor.
 
 ## Porting rules
 
