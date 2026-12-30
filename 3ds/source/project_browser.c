@@ -269,6 +269,24 @@ static int copy_tree(const char *source, const char *destination) {
     return ok;
 }
 
+static int replace_template_token(char *buffer, size_t capacity,
+                                  const char *token, const char *replacement) {
+    char *match = strstr(buffer, token);
+    if (!match) return 0;
+
+    size_t token_length = strlen(token);
+    size_t replacement_length = strlen(replacement);
+    size_t current_length = strlen(buffer);
+    size_t tail_length = current_length - (size_t)(match - buffer) - token_length;
+    if (current_length - token_length + replacement_length + 1 > capacity) {
+        return 0;
+    }
+
+    memmove(match + replacement_length, match + token_length, tail_length + 1);
+    memcpy(match, replacement, replacement_length);
+    return 1;
+}
+
 static void create_project_from_template(void) {
     char name[PROJECT_NAME_LENGTH] = "";
     static SwkbdState keyboard;
@@ -319,28 +337,51 @@ static void create_project_from_template(void) {
     }
 
     char metadata_path[PROJECT_PATH_LENGTH];
+    char metadata_temp_path[PROJECT_PATH_LENGTH];
     char final_project_file[PROJECT_PATH_LENGTH];
     snprintf(metadata_path, sizeof(metadata_path), "%s/project.gbsproj",
              temporary);
+    snprintf(metadata_temp_path, sizeof(metadata_temp_path),
+             "%s/project.gbsproj.tmp", temporary);
     snprintf(final_project_file, sizeof(final_project_file), "%s/%s.gbsproj",
              temporary, name);
-    FILE *metadata = fopen(metadata_path, "wb");
+
+    FILE *template_file = fopen(metadata_path, "rb");
+    if (!template_file) {
+        remove_tree(temporary);
+        browser_message = "Template project metadata is missing.";
+        return;
+    }
+    char metadata_buffer[4096];
+    size_t metadata_bytes = fread(metadata_buffer, 1,
+                                  sizeof(metadata_buffer) - 1, template_file);
+    int template_ok = !ferror(template_file);
+    if (fclose(template_file) != 0) template_ok = 0;
+    metadata_buffer[metadata_bytes] = '\\0';
+
+    if (!template_ok ||
+        !replace_template_token(metadata_buffer, sizeof(metadata_buffer),
+                                "___PROJECT_NAME___", name) ||
+        !replace_template_token(metadata_buffer, sizeof(metadata_buffer),
+                                "___AUTHOR___", "Nintendo 3DS")) {
+        remove_tree(temporary);
+        browser_message = "Could not populate the original project template.";
+        return;
+    }
+
+    FILE *metadata = fopen(metadata_temp_path, "wb");
     if (!metadata) {
         remove_tree(temporary);
         browser_message = "Could not write project metadata.";
         return;
     }
-    fprintf(metadata,
-            "{\n  \"_resourceType\": \"project\",\n"
-            "  \"name\": \"%s\",\n"
-            "  \"author\": \"Nintendo 3DS\",\n"
-            "  \"notes\": \"\",\n"
-            "  \"_version\": \"4.2.0\",\n"
-            "  \"_release\": \"10\"\n}\n",
-            name);
-    int metadata_ok = !ferror(metadata);
+    int metadata_ok =
+        fwrite(metadata_buffer, 1, metadata_bytes +
+               strlen(metadata_buffer) - metadata_bytes, metadata) >= 0;
     if (fclose(metadata) != 0) metadata_ok = 0;
-    if (!metadata_ok || rename(metadata_path, final_project_file) != 0 ||
+
+    if (!metadata_ok || rename(metadata_temp_path, metadata_path) != 0 ||
+        rename(metadata_path, final_project_file) != 0 ||
         rename(temporary, destination) != 0) {
         remove_tree(temporary);
         browser_message = "Could not finish creating the project.";
