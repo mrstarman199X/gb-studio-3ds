@@ -33,12 +33,18 @@ The 3DS port must preserve these project formats and generated GBVM/runtime sema
 
 These are real project assets, not a parallel project format.
 
+## Original GBVM runtime and linker
+
+The source of truth for the Game Boy runtime is the repository's existing pinned `appData/engine/gbvm` submodule (GBVM commit `90e590ab103c626e6de871b7c5700bce5d57c732`). Its original VM, actor, trigger, collision, scene-state, input, camera, UI, palette, music, save/load, RTC, SGB, and mapper/banking code is retained. The 3DS port does not replace that runtime with a different engine.
+
+A ROM link-stage wrapper now exists at `3ds/gb/Makefile`. It compiles the pinned GBVM C/assembly sources together with generated `src/data` files and links a Game Boy ROM with GBDK and the GBVM hUGE driver. It requires `GBDK_HOME` and a generated build tree. This is a link-stage integration only; it does not yet create the generated data tree.
+
 ## Required compiler milestones
 
-1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node.
+1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The initial bounded JSON/resource index and schema-preserving root-field writer now exist; the remaining work is complete nested schema parsing, cross-reference validation, and all-resource editing.
 2. **Compiler data port.** Port the deterministic parts of GB Studio's resource/script compilation, keeping output compatible with the original GBVM engine. Start with small, testable units such as WAV conversion, sprite/tile data, and scene tilemaps.
 3. **GBDK/GBVM toolchain port.** Build or port the required GBDK compiler, assembler, linker, hUGE driver, and GBVM engine build for the ARM11 target. This is a separate engineering task from compiling the 3DS application itself.
-4. **ROM link and validation.** Generate a standard `.gb` ROM, validate its header/size and run it in a Game Boy emulator as an automated test.
+4. **ROM link and validation.** Feed generated data into the original GBVM/GBDK link stage in `3ds/gb/Makefile` and generate a standard `.gb` ROM. This still needs the complete compiler-generated data and an ARM11-capable toolchain strategy.
 5. **Editor integration.** Connect the native project/resource model and compiler to the two-screen editor. Add richer sprite states, directional animations, backgrounds, scenes, event editing, and project settings.
 
 ## Current status
