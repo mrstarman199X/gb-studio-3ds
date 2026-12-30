@@ -2,13 +2,15 @@
 #include <stdio.h>
 #include "audio_recorder.h"
 #include "project_browser.h"
+#include "emulator.h"
 
-#define MENU_COUNT 5
+#define MENU_COUNT 6
 
 static const char *menu_items[MENU_COUNT] = {
     "Projects",
     "Sprite editor (choose project)",
     "Sound recorder (choose project)",
+    "Test Game Boy ROM",
     "Build Game Boy ROM",
     "Settings"
 };
@@ -60,9 +62,14 @@ static void select_item(void) {
             notice = "Sound recorder closed.";
             break;
         case 3:
-            notice = "ROM export is not implemented yet; no .gb is generated.";
+            run_gb_emulator(&top_console, &bottom_console);
+            notice = "Game Boy test session closed.";
+            draw_top_screen();
             break;
         case 4:
+            notice = "ROM export is not implemented yet; no .gb is generated.";
+            break;
+        case 5:
             notice = "3DS settings are not connected yet.";
             break;
         default:
