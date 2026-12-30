@@ -75,18 +75,29 @@ The desktop Node worker cannot simply run on the 3DS. A native compiler front en
 - Crash recovery, build logs, diagnostic export, resource/event-specific errors, and no data loss on failed saves.
 - CI tests for schema, deterministic conversions, compiler output, ROM structure, and emulator execution. Physical hardware testing is useful but not the sole correctness gate.
 
-## 8. Automated acceptance gates
+## 8. Built-in Game Boy test emulator (mandatory)
+- Integrate a real DMG and CGB emulator directly into the 3DS app; a desktop-only test runner or static preview does not satisfy this requirement.
+- Launch freshly built project ROMs from inside the editor without requiring a separate homebrew application.
+- Support the cartridge mappers and save/RTC behavior used by the compiler's supported project targets.
+- Map 3DS buttons and touchscreen controls, provide pause/reset/exit, and preserve cartridge save data.
+- Integrate audio/APU playback and keep emulation frame pacing synchronized with the 3DS display/audio services.
+- Provide test hooks for scripted button input, frame stepping, emulator error reporting, frame capture, and save-state or deterministic reset where practical.
+- Run the same emulator core in host CI so generated ROMs can be tested automatically before being copied to hardware.
+- Validate CPU instructions/timing, PPU output, mapper banking, interrupts, timers, DMA, SRAM, RTC, and DMG/CGB compatibility with established test ROM suites. Document any unsupported tests or known inaccuracies rather than silently skipping them.
+
+## 9. Automated acceptance gates
 1. Open, edit, save, close, and reopen real GB Studio projects without losing unknown fields or references.
 2. Import/edit representative sprite, background, tileset, font, music, and sound assets and compare deterministic output with desktop GB Studio.
 3. Compile every built-in event command and representative nested scripts.
 4. Build fixtures covering scenes, actors, triggers, collisions, dialogue, variables, menus, music, sounds, save data, and DMG/CGB modes.
 5. Compare generated intermediate data against the original desktop compiler.
 6. Link valid .gb files and validate header, mapper, banks, checksums, and output size.
-7. Run ROMs automatically in a Game Boy emulator and verify gameplay milestones, audio, transitions, and save/load.
-8. Stress-test large projects, memory pressure, malformed assets, cancelled builds, and interrupted saves.
-9. Confirm unsupported events/resources never silently disappear from exported games.
+7. Run ROMs automatically in the same Game Boy emulator core integrated into the 3DS app; inject scripted controls and verify gameplay milestones, audio, transitions, and save/load.
+8. Run CPU/PPU/timing/mapper test ROM suites and compare deterministic frame captures for representative DMG and CGB projects.
+9. Stress-test large projects, memory pressure, malformed assets, cancelled builds, and interrupted saves.
+10. Confirm unsupported events/resources never silently disappear from exported games.
 
-## 9. AI-content restriction
+## 10. AI-content restriction
 All art, sprites, backgrounds, animation frames, music, and sound must be human-created or manually imported. No AI generation or inference for art, music, or ROM code. Deterministic conversion, compression, palette reduction, and format conversion are allowed. Exported ROMs must not contain AI models, inference engines, or AI-generated code.
 
 ## Current implementation gap

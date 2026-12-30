@@ -37,11 +37,12 @@ An existing project is recognized when it is in its own folder and contains a ma
 - SD-card project browser that finds standard GB Studio project folders, reads their `.gbsproj` metadata, and counts common resource/asset files.
 - Blank-project creation from the original GB Studio blank template embedded in the homebrew RomFS; it writes a normal named `.gbsproj` project folder to the SD card.
 - A native 16×16, four-color sprite editor with D-pad/touch input, up to four animation frames, loop preview, and PNG plus matching `.gbsres` metadata export directly into a selected project's `assets/sprites` folder.
+- A built-in Game Boy/Game Boy Color ROM tester using the vendored Walnut-CGB emulation core; it accepts a ROM path, renders the emulated display on the top screen, maps 3DS controls, and preserves cartridge RAM in a sibling `.sav` file. This first integration is still awaiting CI compilation and accuracy testing.
 - A 3DS microphone recorder using libctru's MIC service, with adjustable start/end trimming and preview.
 - Captured audio preview through CSND.
 - WAV export directly into a selected project's `assets/sounds/` folder as sequentially named 8-bit mono PCM at 8,000 Hz. The recorder resamples and quantizes captured 16-bit microphone audio into the format accepted by GB Studio's WAV sound compiler. A standalone recordings folder is used only when no project is supplied.
 
-See [ROM_COMPILER_PORT.md](ROM_COMPILER_PORT.md) for the original build pipeline and [ENGINE_PORT_REQUIREMENTS.md](ENGINE_PORT_REQUIREMENTS.md) for the complete editor, engine, runtime, asset, build-toolchain, and validation requirements.
+See [ROM_COMPILER_PORT.md](ROM_COMPILER_PORT.md) for the original build pipeline, [ENGINE_PORT_REQUIREMENTS.md](ENGINE_PORT_REQUIREMENTS.md) for the complete editor, engine, runtime, asset, build-toolchain, emulator, and validation requirements, and [EMULATOR.md](EMULATOR.md) for the integrated Game Boy test emulator.
 
 ## Verification and remaining work
 
@@ -49,7 +50,7 @@ GitHub Actions has successfully cross-compiled the `.3dsx`, `.elf`, and `.smdh` 
 
 ## Not connected yet
 
-Multi-state/directional animation editing, importing and editing existing sprite images, the complete GB Studio renderer/editor, the original ROM build pipeline, and the on-device build workflow still need to be ported. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into the full editor.
+Multi-state/directional animation editing, importing and editing existing sprite images, the complete GB Studio renderer/editor, the original ROM build pipeline, on-device project compilation, emulator audio, a browsable ROM picker, and automated gameplay assertions still need to be completed. The project browser currently inspects metadata and resource counts and can create a blank project; it does not yet load a project into the full editor.
 
 ## Porting rules
 
