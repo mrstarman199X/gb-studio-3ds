@@ -4,6 +4,7 @@
 #include "project_model.h"
 #include "scene_editor.h"
 #include "entity_editor.h"
+#include "settings_editor.h"
 
 #include <dirent.h>
 #include <ctype.h>
@@ -468,6 +469,9 @@ void run_project_browser_mode(PrintConsole *top_console,
                 } else if (launch_mode == 2) {
                     run_audio_recorder(project_path, top_console, bottom_console);
                     browser_message = "Sound recorder closed.";
+                } else if (launch_mode == 3) {
+                    run_settings_editor(project_path, top_console, bottom_console);
+                    browser_message = "Project settings closed.";
                 } else {
                     inspect_selected_project(top_console, bottom_console);
                     inspecting = true;
@@ -495,6 +499,12 @@ void run_project_browser_mode(PrintConsole *top_console,
                                      PROJECTS_PATH, projects[selected_project].folder);
                             run_audio_recorder(project_path, top_console, bottom_console);
                             browser_message = "Sound recorder closed.";
+                        } else if (launch_mode == 3) {
+                            char project_path[PROJECT_PATH_LENGTH];
+                            snprintf(project_path, sizeof(project_path), "%s/%s",
+                                     PROJECTS_PATH, projects[selected_project].folder);
+                            run_settings_editor(project_path, top_console, bottom_console);
+                            browser_message = "Project settings closed.";
                         } else {
                             inspect_selected_project(top_console, bottom_console);
                             inspecting = true;

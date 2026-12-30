@@ -70,7 +70,8 @@ static void select_item(void) {
             notice = "ROM export is not implemented yet; no .gb is generated.";
             break;
         case 5:
-            notice = "3DS settings are not connected yet.";
+            run_project_browser_mode(&top_console, &bottom_console, 3);
+            notice = "Project settings closed.";
             break;
         default:
             notice = "Select a section.";
