@@ -2,6 +2,7 @@
 #include "sprite_editor.h"
 #include "audio_recorder.h"
 #include "project_model.h"
+#include "scene_editor.h"
 
 #include <dirent.h>
 #include <ctype.h>
@@ -182,7 +183,7 @@ static void inspect_selected_project(PrintConsole *top_console,
     printf("\x1b[12;1Hconnected to this native screen yet.");
     printf("\x1b[17;1HB: return to project list");
     printf("\x1b[19;1HX: open 16x16 sprite editor");
-    printf("\x1b[21;1HY: record sound effect into this project");
+    printf("\x1b[21;1HY: record sound effect   L: edit scenes");
     browser_message = "Project metadata inspected.";
 }
 
@@ -410,6 +411,13 @@ void run_project_browser_mode(PrintConsole *top_console,
                 snprintf(project_path, sizeof(project_path), "%s/%s",
                          PROJECTS_PATH, projects[selected_project].folder);
                 run_sprite_editor(project_path, top_console, bottom_console);
+                inspect_selected_project(top_console, bottom_console);
+            }
+            if (down & KEY_L) {
+                char project_path[PROJECT_PATH_LENGTH];
+                snprintf(project_path, sizeof(project_path), "%s/%s",
+                         PROJECTS_PATH, projects[selected_project].folder);
+                run_scene_editor(project_path, top_console, bottom_console);
                 inspect_selected_project(top_console, bottom_console);
             }
             if (down & KEY_Y) {
