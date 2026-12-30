@@ -39,6 +39,10 @@ The source of truth for the Game Boy runtime is the repository's existing pinned
 
 A ROM link-stage wrapper now exists at `3ds/gb/Makefile`. It compiles the pinned GBVM C/assembly sources together with generated `src/data` files and links a Game Boy ROM with GBDK and the GBVM hUGE driver. It requires `GBDK_HOME` and a generated build tree. This is a link-stage integration only; it does not yet create the generated data tree.
 
+## Native WAV sound-data pass
+
+The native sound compiler now reads GB Studio `sound` resources of type `wav` and emits the same GBVM sample-stream structure as the desktop `compileWav` path: 32-sample blocks, 4-bit packed samples, the `0b00000110` block marker, and the `0b00000111` terminator. It writes the `sounds/<symbol>.c` and `<symbol>.h` generated files expected by the GB Studio linker. The first pass accepts uncompressed PCM WAV (8/16-bit, 1-8 channels), converts to mono 8-bit sample values, and resamples rates outside 8,000-8,192 Hz to 8 kHz. VGM and FXHammer are explicitly rejected rather than silently omitted. The microphone recorder now registers recordings as normal `sound` resources in `project/sounds`, in addition to placing their WAV data in `assets/sounds`.
+
 ## Required compiler milestones
 
 1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The native JSON/resource model includes bounded nested JSON Pointer access, cached document traversal, recursive script-event walking, and schema-preserving field writers. The native PNG compiler emits monochrome background data, raw-order GBVM tileset_t resources, and flattened monochrome scene tilemap backgrounds. CGB scene attributes, palette extraction, autotile resolution, full cross-reference validation, and the rest of compileData remain outstanding.

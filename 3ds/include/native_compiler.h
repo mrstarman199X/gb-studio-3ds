@@ -20,6 +20,9 @@ typedef struct {
     size_t palettes_compiled;
     size_t palettes_failed;
     size_t palette_scene_mappings;
+    size_t sounds_total;
+    size_t sounds_compiled;
+    size_t sounds_failed;
 } GbsNativeCompileReport;
 
 int gbs_compile_project_backgrounds(const char *project_root,
@@ -42,5 +45,10 @@ int gbs_compile_project_palettes(const char *project_root,
                                  const char *build_root,
                                  GbsNativeCompileReport *report,
                                  char *error, size_t error_capacity);
+
+int gbs_compile_project_sounds(const char *project_root,
+                               const char *build_root,
+                               GbsNativeCompileReport *report,
+                               char *error, size_t error_capacity);
 
 #endif

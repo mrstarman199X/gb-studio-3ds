@@ -39,6 +39,57 @@ static void write_u32(FILE *file, u32 value) {
     fputc((int)((value >> 24) & 0xff), file);
 }
 
+
+static bool write_sound_resource(const char *project_path,
+                                 const char *filename) {
+    if (!project_path || !project_path[0] || !filename || !filename[0]) return false;
+    char directory[384];
+    char resource_path[512];
+    if (snprintf(directory, sizeof(directory), "%s/project/sounds",
+                 project_path) >= (int)sizeof(directory)) return false;
+    /* project/ and project/sounds are separate from the asset file directory. */
+    char parent[384];
+    if (snprintf(parent, sizeof(parent), "%s/project", project_path) >= (int)sizeof(parent))
+        return false;
+    if (mkdir(parent, 0777) != 0 && access(parent, F_OK) != 0) return false;
+    if (mkdir(directory, 0777) != 0 && access(directory, F_OK) != 0) return false;
+
+    size_t filename_length = strlen(filename);
+    if (filename_length < 5 ||
+        snprintf(resource_path, sizeof(resource_path), "%s/%.*s.gbsres",
+                 directory, (int)(filename_length - 4), filename) >=
+            (int)sizeof(resource_path)) return false;
+    if (access(resource_path, F_OK) == 0) return false;
+
+    FILE *resource = fopen(resource_path, "wb");
+    if (!resource) return false;
+    char stem[96];
+    char display_name[96];
+    size_t stem_length = filename_length - 4;
+    if (stem_length == 0 || stem_length >= sizeof(stem)) return false;
+    memcpy(stem, filename, stem_length);
+    stem[stem_length] = '\0';
+    if (strncmp(stem, "sound_effect_", 13) == 0) {
+        snprintf(display_name, sizeof(display_name), "Sound Effect %s", stem + 13);
+    } else {
+        snprintf(display_name, sizeof(display_name), "Sound Effect %s", stem);
+    }
+    int written = fprintf(resource,
+        "{\n"
+        "  \"_resourceType\": \"sound\",\n"
+        "  \"id\": \"%s\",\n"
+        "  \"name\": \"%s\",\n"
+        "  \"symbol\": \"%s\",\n"
+        "  \"filename\": \"%s\",\n"
+        "  \"type\": \"wav\"\n"
+        "}\n",
+        stem, display_name, stem, filename);
+    bool ok = written > 0 && !ferror(resource);
+    if (fclose(resource) != 0) ok = false;
+    if (!ok) remove(resource_path);
+    return ok;
+}
+
 static bool save_recording(const char *project_path, const u8 *audio_buffer,
                            u32 audio_size, char *saved_path,
                            size_t saved_path_size) {
@@ -67,7 +118,15 @@ static bool save_recording(const char *project_path, const u8 *audio_buffer,
     for (unsigned int i = 1; i <= 99; i++) {
         snprintf(path, sizeof(path), "%s/sound_effect_%02u.wav",
                  output_directory, i);
-        if (access(path, F_OK) != 0) {
+        char resource_path[512] = "";
+        bool resource_exists = false;
+        if (project_path && project_path[0]) {
+            snprintf(resource_path, sizeof(resource_path),
+                     "%s/project/sounds/sound_effect_%02u.gbsres",
+                     project_path, i);
+            resource_exists = access(resource_path, F_OK) == 0;
+        }
+        if (access(path, F_OK) != 0 && !resource_exists) {
             FILE *file = fopen(path, "wb");
             if (!file) {
                 return false;
@@ -113,6 +172,11 @@ static bool save_recording(const char *project_path, const u8 *audio_buffer,
             bool ok = !ferror(file);
             if (fclose(file) != 0) ok = false;
             if (!ok) {
+                return false;
+            }
+            if (project_path && project_path[0] &&
+                !write_sound_resource(project_path, strrchr(path, '/') ? strrchr(path, '/') + 1 : path)) {
+                remove(path);
                 return false;
             }
             snprintf(saved_path, saved_path_size, "%s", path);
