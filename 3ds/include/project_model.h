@@ -38,4 +38,18 @@ int gbs_json_read_integer(const char *path, const char *key, int *out);
 int gbs_json_write_string(const char *path, const char *key, const char *value);
 int gbs_json_write_integer(const char *path, const char *key, int value);
 
+/* RFC 6901 JSON Pointer accessors for nested project resources. */
+int gbs_json_read_string_path(const char *path, const char *pointer,
+                              char *out, size_t capacity);
+int gbs_json_read_integer_path(const char *path, const char *pointer, int *out);
+int gbs_json_read_boolean_path(const char *path, const char *pointer, int *out);
+int gbs_json_array_length(const char *path, const char *pointer, size_t *out);
+int gbs_json_array_read_string(const char *path, const char *pointer,
+                               size_t index, char *out, size_t capacity);
+int gbs_json_array_read_integer(const char *path, const char *pointer,
+                                size_t index, int *out);
+int gbs_json_write_string_path(const char *path, const char *pointer,
+                               const char *value);
+int gbs_json_write_integer_path(const char *path, const char *pointer, int value);
+
 #endif
