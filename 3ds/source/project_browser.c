@@ -375,9 +375,9 @@ static void create_project_from_template(void) {
         browser_message = "Could not write project metadata.";
         return;
     }
+    size_t output_bytes = strlen(metadata_buffer);
     int metadata_ok =
-        fwrite(metadata_buffer, 1, metadata_bytes +
-               strlen(metadata_buffer) - metadata_bytes, metadata) >= 0;
+        fwrite(metadata_buffer, 1, output_bytes, metadata) == output_bytes;
     if (fclose(metadata) != 0) metadata_ok = 0;
 
     if (!metadata_ok || rename(metadata_temp_path, metadata_path) != 0 ||
