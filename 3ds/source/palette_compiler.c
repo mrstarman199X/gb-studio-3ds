@@ -223,6 +223,7 @@ int gbs_compile_project_palettes(const char *project_root,
     report->palettes_compiled = 0;
     report->palettes_failed = 0;
     report->palette_scene_mappings = 0;
+    if (error && error_capacity) error[0] = '\0';
 
     char settings_path[PALETTE_PATH_CAP];
     if (snprintf(settings_path, sizeof(settings_path), "%s/project/settings.gbsres",

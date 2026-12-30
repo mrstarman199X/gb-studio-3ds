@@ -1003,7 +1003,7 @@ int gbs_compile_project_scene_tilemaps(const char *project_root,
                             "Project settings has an unsupported colorMode");
         return 0;
     }
-    int auto_tile_flip_enabled = 0;
+    int auto_tile_flip_enabled = 1;
     GbsJsonDocument settings_document;
     if (gbs_json_document_open(&settings_document, settings_path)) {
         (void)gbs_json_document_read_boolean(&settings_document,
