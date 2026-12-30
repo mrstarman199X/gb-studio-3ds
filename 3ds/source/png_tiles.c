@@ -206,6 +206,7 @@ int gbs_compile_png_tiles(const char *png_path, const GbsPngTileOptions *options
     stbi_uc *rgba = stbi_load_from_memory(file_data, (int)file_length,
                                           &width, &height, &source_channels, 4);
     free(file_data);
+    (void)source_channels;
     if (!rgba) {
         set_error(error, error_capacity, "PNG decoder rejected this image");
         return 0;
@@ -397,6 +398,256 @@ int gbs_compile_png_tiles(const char *png_path, const GbsPngTileOptions *options
     free(tiles);
     free(source_map);
     free(source_attrs);
+    set_error(error, error_capacity, "");
+    return 1;
+}
+
+
+#include <ctype.h>
+#include <errno.h>
+#include <sys/stat.h>
+
+#define GBS_BUILD_PATH_CAP 1024
+
+static int valid_symbol(const char *symbol) {
+    if (!symbol || !*symbol) return 0;
+    if (!(isalpha((unsigned char)*symbol) || *symbol == '_')) return 0;
+    for (size_t i = 1; symbol[i]; i++) {
+        if (!(isalnum((unsigned char)symbol[i]) || symbol[i] == '_')) return 0;
+    }
+    return 1;
+}
+static int make_directory(const char *path) {
+    if (mkdir(path, 0777) == 0 || errno == EEXIST) return 1;
+    return 0;
+}
+static int write_array(FILE *file, const uint8_t *data, size_t length) {
+    if (!file || (!data && length)) return 0;
+    for (size_t i = 0; i < length; i++) {
+        if (i % 16u == 0u && fputs("    ", file) == EOF) return 0;
+        if (fprintf(file, "0x%02X%s", data[i],
+                    i + 1u == length ? "" : ",") < 0) return 0;
+        if (i % 16u == 15u || i + 1u == length) {
+            if (fputc('\n', file) == EOF) return 0;
+        } else if (fputc(' ', file) == EOF) return 0;
+    }
+    return 1;
+}
+static int write_atomic_file(const char *path, int (*writer)(FILE *, void *),
+                             void *context) {
+    char temporary[GBS_BUILD_PATH_CAP + 8];
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >=
+        (int)sizeof(temporary)) return 0;
+    FILE *file = fopen(temporary, "wb");
+    if (!file) return 0;
+    int ok = writer(file, context);
+    if (fflush(file) != 0) ok = 0;
+    if (fclose(file) != 0) ok = 0;
+    if (ok) ok = rename(temporary, path) == 0;
+    if (!ok) remove(temporary);
+    return ok;
+}
+typedef struct {
+    const char *symbol;
+    const char *name;
+    const uint8_t *data;
+    size_t length;
+    size_t tile_count;
+    int type;
+} GeneratedDataContext;
+/* type 0: tileset struct, 1: byte array, 2: header */
+static int write_generated_data(FILE *file, void *opaque) {
+    GeneratedDataContext *ctx = (GeneratedDataContext *)opaque;
+    if (ctx->type == 2) {
+        char guard[160];
+        size_t w = 0;
+        for (size_t i = 0; ctx->symbol[i] && w + 3 < sizeof(guard); i++)
+            guard[w++] = (char)toupper((unsigned char)ctx->symbol[i]);
+        memcpy(guard + w, "_H", 3);
+        if (fprintf(file,
+            "#ifndef %s\n#define %s\n\n"
+            "// %s\n\n#include \"gbs_types.h\"\n\n"
+            "BANKREF_EXTERN(%s)\nextern %s %s%s;\n\n#endif\n",
+            guard, guard, ctx->name ? ctx->name : ctx->symbol, ctx->symbol,
+            ctx->length == SIZE_MAX ? "const struct background_t" :
+            ctx->length == SIZE_MAX - 1u ? "const struct tileset_t" :
+            "const unsigned char",
+            ctx->symbol,
+            ctx->length == SIZE_MAX || ctx->length == SIZE_MAX - 1u ? "" : "[]") < 0)
+            return 0;
+        return 1;
+    }
+    if (ctx->type == 0) {
+        if (fprintf(file,
+            "#pragma bank 255\n\n// Tileset: %s\n\n#include \"gbs_types.h\"\n\n"
+            "BANKREF(%s)\n\nconst struct tileset_t %s = {\n"
+            "    .n_tiles = %lu,\n    .tiles = {\n",
+            ctx->name ? ctx->name : ctx->symbol, ctx->symbol, ctx->symbol,
+            (unsigned long)ctx->tile_count) < 0) return 0;
+        if (!write_array(file, ctx->data, ctx->length)) return 0;
+        return fputs("    }\n};\n", file) != EOF;
+    }
+    if (fprintf(file,
+        "#pragma bank 255\n\n// %s\n\n#include \"gbs_types.h\"\n\n"
+        "BANKREF(%s)\n\nconst unsigned char %s[] = {\n",
+        ctx->name ? ctx->name : ctx->symbol, ctx->symbol, ctx->symbol) < 0) return 0;
+    if (!write_array(file, ctx->data, ctx->length)) return 0;
+    return fputs("};\n", file) != EOF;
+}
+typedef struct {
+    const char *symbol;
+    const char *name;
+    const GbsCompiledPngTiles *tiles;
+    int is_color;
+    int type;
+} BackgroundContext;
+/* Emit a GBVM background_t struct and dependency includes. */
+static int write_background_struct(FILE *file, void *opaque) {
+    BackgroundContext *ctx = (BackgroundContext *)opaque;
+    const char *symbol = ctx->symbol;
+    const GbsCompiledPngTiles *tiles = ctx->tiles;
+    int color = ctx->is_color;
+    if (fprintf(file,
+        "#pragma bank 255\n\n// Background: %s\n\n#include \"gbs_types.h\"\n"
+        "#include \"data/%s_tileset.h\"\n"
+        "#include \"data/%s_tilemap.h\"\n",
+        ctx->name ? ctx->name : symbol, symbol, symbol) < 0) return 0;
+    if (color && tiles->vram_bank_tiles[1] > 0 &&
+        fprintf(file, "#include \"data/%s_cgb_tileset.h\"\n", symbol) < 0) return 0;
+    if (color && fprintf(file, "#include \"data/%s_tilemap_attr.h\"\n", symbol) < 0)
+        return 0;
+    if (fprintf(file,
+        "\nBANKREF(%s)\n\nconst struct background_t %s = {\n"
+        "    .width = %u,\n    .height = %u,\n"
+        "    .tileset = TO_FAR_PTR_T(%s_tileset),\n",
+        symbol, symbol, tiles->tiles_wide, tiles->tiles_high, symbol) < 0) return 0;
+    if (color && tiles->vram_bank_tiles[1] > 0) {
+        if (fprintf(file, "    .cgb_tileset = TO_FAR_PTR_T(%s_cgb_tileset),\n", symbol) < 0)
+            return 0;
+    } else if (fputs("    .cgb_tileset = { NULL, NULL },\n", file) == EOF) return 0;
+    if (fprintf(file, "    .tilemap = TO_FAR_PTR_T(%s_tilemap),\n", symbol) < 0)
+        return 0;
+    if (color) {
+        if (fprintf(file, "    .cgb_tilemap_attr = TO_FAR_PTR_T(%s_tilemap_attr)\n", symbol) < 0)
+            return 0;
+    } else if (fputs("    .cgb_tilemap_attr = { NULL, NULL }\n", file) == EOF) return 0;
+    return fputs("};\n", file) != EOF;
+}
+static int build_output_path(char *out, size_t capacity, const char *root,
+                             const char *folder, const char *symbol,
+                             const char *extension) {
+    int n = snprintf(out, capacity, "%s/%s/%s.%s", root, folder, symbol, extension);
+    return n >= 0 && (size_t)n < capacity;
+}
+int gbs_write_png_background_data(const char *build_root, const char *symbol,
+                                  const char *name,
+                                  const GbsCompiledPngTiles *tiles,
+                                  int is_color,
+                                  char *error, size_t error_capacity) {
+    if (!build_root || !valid_symbol(symbol) || !tiles ||
+        !tiles->tilemap || !tiles->attributes || !tiles->vram_bank_data[0]) {
+        set_error(error, error_capacity, "Invalid background writer arguments");
+        return 0;
+    }
+    char source_dir[GBS_BUILD_PATH_CAP], include_dir[GBS_BUILD_PATH_CAP];
+    if (snprintf(source_dir, sizeof(source_dir), "%s/src/data", build_root) >=
+            (int)sizeof(source_dir) ||
+        snprintf(include_dir, sizeof(include_dir), "%s/include/data", build_root) >=
+            (int)sizeof(include_dir)) {
+        set_error(error, error_capacity, "Generated build directory path is too long");
+        return 0;
+    }
+    if (!make_directory(build_root) || !make_directory(source_dir) ||
+        !make_directory(build_root) ||
+        !make_directory(include_dir)) {
+        set_error(error, error_capacity, "Could not create GBVM generated data folders");
+        return 0;
+    }
+
+    char symbol_tileset[160], symbol_cgb[160], symbol_map[160], symbol_attr[160];
+    if (snprintf(symbol_tileset, sizeof(symbol_tileset), "%s_tileset", symbol) >= (int)sizeof(symbol_tileset) ||
+        snprintf(symbol_cgb, sizeof(symbol_cgb), "%s_cgb_tileset", symbol) >= (int)sizeof(symbol_cgb) ||
+        snprintf(symbol_map, sizeof(symbol_map), "%s_tilemap", symbol) >= (int)sizeof(symbol_map) ||
+        snprintf(symbol_attr, sizeof(symbol_attr), "%s_tilemap_attr", symbol) >= (int)sizeof(symbol_attr)) {
+        set_error(error, error_capacity, "Generated background symbol is too long");
+        return 0;
+    }
+
+    char path[GBS_BUILD_PATH_CAP];
+    GeneratedDataContext data;
+    memset(&data, 0, sizeof(data));
+    data.name = name;
+    data.type = 2;
+
+    /* Bank 0 tileset */
+    data.symbol = symbol_tileset;
+    data.length = SIZE_MAX - 1u;
+    if (!build_output_path(path, sizeof(path), source_dir, "", symbol_tileset, "c") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol_tileset,.name=name,.data=tiles->vram_bank_data[0],
+            .length=(size_t)tiles->vram_bank_tiles[0]*16u,
+            .tile_count=tiles->vram_bank_tiles[0],.type=0})) {
+        set_error(error, error_capacity, "Could not write background tileset C source");
+        return 0;
+    }
+    if (!build_output_path(path, sizeof(path), include_dir, "", symbol_tileset, "h") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol_tileset,.name=name,.length=SIZE_MAX-1u,.type=2})) {
+        set_error(error, error_capacity, "Could not write background tileset header");
+        return 0;
+    }
+
+    /* Optional second CGB tile bank */
+    if (is_color && tiles->vram_bank_tiles[1] > 0) {
+        if (!build_output_path(path, sizeof(path), source_dir, "", symbol_cgb, "c") ||
+            !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+                .symbol=symbol_cgb,.name=name,.data=tiles->vram_bank_data[1],
+                .length=(size_t)tiles->vram_bank_tiles[1]*16u,
+                .tile_count=tiles->vram_bank_tiles[1],.type=0}) ||
+            !build_output_path(path, sizeof(path), include_dir, "", symbol_cgb, "h") ||
+            !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+                .symbol=symbol_cgb,.name=name,.length=SIZE_MAX-1u,.type=2})) {
+            set_error(error, error_capacity, "Could not write second CGB tileset bank");
+            return 0;
+        }
+    }
+
+    /* Tilemap */
+    if (!build_output_path(path, sizeof(path), source_dir, "", symbol_map, "c") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol_map,.name=symbol_map,.data=tiles->tilemap,
+            .length=tiles->source_tile_count,.type=1}) ||
+        !build_output_path(path, sizeof(path), include_dir, "", symbol_map, "h") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol_map,.name=symbol_map,.length=0,.type=2})) {
+        set_error(error, error_capacity, "Could not write background tilemap data");
+        return 0;
+    }
+
+    /* CGB palette/flip/priority attributes */
+    if (is_color) {
+        if (!build_output_path(path, sizeof(path), source_dir, "", symbol_attr, "c") ||
+            !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+                .symbol=symbol_attr,.name=symbol_attr,.data=tiles->attributes,
+                .length=tiles->source_tile_count,.type=1}) ||
+            !build_output_path(path, sizeof(path), include_dir, "", symbol_attr, "h") ||
+            !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+                .symbol=symbol_attr,.name=symbol_attr,.length=0,.type=2})) {
+            set_error(error, error_capacity, "Could not write background tilemap attributes");
+            return 0;
+        }
+    }
+
+    /* Background resource record */
+    if (!build_output_path(path, sizeof(path), source_dir, "", symbol, "c") ||
+        !write_atomic_file(path, write_background_struct, &(BackgroundContext){
+            .symbol=symbol,.name=name,.tiles=tiles,.is_color=is_color,.type=0}) ||
+        !build_output_path(path, sizeof(path), include_dir, "", symbol, "h") ||
+        !write_atomic_file(path, write_generated_data, &(GeneratedDataContext){
+            .symbol=symbol,.name=name,.length=SIZE_MAX,.type=2})) {
+        set_error(error, error_capacity, "Could not write GBVM background resource record");
+        return 0;
+    }
     set_error(error, error_capacity, "");
     return 1;
 }

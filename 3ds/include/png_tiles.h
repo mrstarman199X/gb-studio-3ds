@@ -48,4 +48,16 @@ int gbs_compile_png_tiles(const char *png_path, const GbsPngTileOptions *options
                           char *error, size_t error_capacity);
 void gbs_compiled_png_tiles_destroy(GbsCompiledPngTiles *output);
 
+
+/*
+ * Write GBVM-compatible src/data and include/data files for one converted
+ * background image. Symbol must be a valid C identifier. If is_color is zero,
+ * color attributes and bank-2 data are not emitted.
+ */
+int gbs_write_png_background_data(const char *build_root, const char *symbol,
+                                  const char *name,
+                                  const GbsCompiledPngTiles *tiles,
+                                  int is_color,
+                                  char *error, size_t error_capacity);
+
 #endif
