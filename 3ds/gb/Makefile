@@ -44,15 +44,17 @@ CFLAGS += -I$(PROJECT_BUILD_ROOT)/include/data
 CFLAGS += -Wa-I$(GBVM_ROOT)/include -Wa-I$(PROJECT_BUILD_ROOT)/include
 CFLAGS += -Wa-I$(GBDK_HOME)/lib/small/asxxxx
 CFLAGS += -Wf"--max-allocs-per-node $(COMPILER_PRESET)" -DHUGE_TRACKER
+CFLAGS += $(if $(filter color color-only,$(COLOR_MODE)),-DCGB,)
+CFLAGS += $(if $(filter 1,$(SGB)),-DSGB,)
 CFLAGS += -DRUMBLE_ENABLE=$(if $(filter mbc3,$(CART_TYPE)),0x20u,0x08u)
 LFLAGS := -autobank -Wb-ext=.rel -Wm-yoA -Wm-ya4 -Wl-j -Wl-m -Wl-w -Wm-yS
 LFLAGS += -Wl-klib -Wl-g.STACK=0xDF00 -Wi-e
 LFLAGS += -Wm-yn"$(shell echo $(ROM_TITLE) | tr -cd 'A-Za-z0-9' | cut -c1-15)"
 LFLAGS += -Wl-l$(GBVM_ROOT)/lib/hUGEDriver.lib
 LFLAGS += $(if $(filter mbc3,$(CART_TYPE)),-Wm-yt0x10,-Wm-yt0x1E)
-LFLAGS += $(if $(filter color,$(COLOR_MODE)),-DCGB -Wm-yc,)
-LFLAGS += $(if $(filter color-only,$(COLOR_MODE)),-DCGB -Wm-yC,)
-LFLAGS += $(if $(filter 1,$(SGB)),-DSGB -Wm-ys,)
+LFLAGS += $(if $(filter color,$(COLOR_MODE)),-Wm-yc,)
+LFLAGS += $(if $(filter color-only,$(COLOR_MODE)),-Wm-yC,)
+LFLAGS += $(if $(filter 1,$(SGB)),-Wm-ys,)
 LFLAGS += $(if $(filter 1,$(BATTERYLESS)),-DBATTERYLESS -Wb-reserve=15:4000 -Wb-reserve=14:4000 -Wb-reserve=13:4000 -Wb-reserve=12:4000 -Wl-g__start_save=12,-Wl-g__start_save=0)
 
 .PHONY: all clean info
