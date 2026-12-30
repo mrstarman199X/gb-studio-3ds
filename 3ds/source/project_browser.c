@@ -358,6 +358,7 @@ static void create_project_from_template(void) {
     int template_ok = !ferror(template_file);
     if (fclose(template_file) != 0) template_ok = 0;
     metadata_buffer[metadata_bytes] = '\\0';
+    if (metadata_bytes == sizeof(metadata_buffer) - 1) template_ok = 0;
 
     if (!template_ok ||
         !replace_template_token(metadata_buffer, sizeof(metadata_buffer),
