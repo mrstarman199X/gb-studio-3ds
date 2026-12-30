@@ -64,8 +64,10 @@ static int walk_array(const GbsJsonDocument *document, const char *array_path,
         event.depth = depth;
         if (depth > stats->maximum_depth) stats->maximum_depth = depth;
 
-        int has_id = gbs_json_document_read_string(
-            document, event.path, event.id, sizeof(event.id));
+        char id_path[GBS_SCRIPT_MAX_PATH];
+        int has_id = append_path(id_path, sizeof(id_path), event.path, "id") &&
+            gbs_json_document_read_string(
+                document, id_path, event.id, sizeof(event.id));
         char field_path[GBS_SCRIPT_MAX_PATH];
         if (!append_path(field_path, sizeof(field_path), event.path, "command")) {
             stats->truncated = 1;
@@ -76,9 +78,10 @@ static int walk_array(const GbsJsonDocument *document, const char *array_path,
         if (!has_command || !event.command[0]) stats->invalid_event_count++;
         (void)has_id;
 
+        char args_path[GBS_SCRIPT_MAX_PATH];
         char comment_path[GBS_SCRIPT_MAX_PATH];
-        if (append_path(comment_path, sizeof(comment_path), event.path, "args") &&
-            append_path(comment_path, sizeof(comment_path), comment_path, "__comment")) {
+        if (append_path(args_path, sizeof(args_path), event.path, "args") &&
+            append_path(comment_path, sizeof(comment_path), args_path, "__comment")) {
             int commented = 0;
             if (gbs_json_document_read_boolean(document, comment_path, &commented))
                 event.commented = commented;
