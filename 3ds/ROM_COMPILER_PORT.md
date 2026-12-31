@@ -81,6 +81,8 @@ The pass intentionally stops on unsupported event forms (such as actor start/upd
 
 ## Extended variable and flag events
 
+The `EVENT_VARIABLE_MATH` random operand now supports direct assignment when valid integer `minValue`/`maxValue` bounds are provided. Random arithmetic remains rejected because it requires a reserved temporary local; this keeps the emitted script layout from colliding with wait locals.
+
 The native linear GBVM script compiler now supports GB Studio `EVENT_VARIABLE_MATH` for set/add/subtract/multiply/divide/modulo operations with variable, boolean, and integer operands, including the standard 0–255 clamp option. It also supports `EVENT_ADD_FLAGS` and `EVENT_CLEAR_FLAGS` by reading the 16 individual flag toggles and emitting GBVM bitwise RPN operations. Random operands remain unsupported until temporary-local allocation can be matched safely; comparison branches, random ranges, loops, dialogue, actor movement, and many other event families remain unported.
 
 ## Current status

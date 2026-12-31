@@ -1184,6 +1184,30 @@ static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
     }
     (void)read_argument_string(event,"operation",operation,sizeof(operation));
     (void)read_argument_string(event,"other",other,sizeof(other));
+    if (!strcmp(other, "rnd")) {
+        if (strcmp(operation, "set") != 0) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random arithmetic requires an additional GBVM temporary local and is not supported yet");
+            return 0;
+        }
+        char min_pointer[GBS_SCRIPT_MAX_PATH], max_pointer[GBS_SCRIPT_MAX_PATH];
+        double minimum = 0, maximum = 0;
+        if (!args_pointer(min_pointer, sizeof(min_pointer), event, "minValue") ||
+            !args_pointer(max_pointer, sizeof(max_pointer), event, "maxValue") ||
+            !gbs_json_document_read_number(event->document, min_pointer, &minimum) ||
+            !gbs_json_document_read_number(event->document, max_pointer, &maximum) ||
+            floor(minimum) != minimum || floor(maximum) != maximum ||
+            minimum < -32768 || minimum > 32767 ||
+            maximum < minimum || maximum > 32767 ||
+            maximum - minimum + 1 > 32767) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random assignment needs valid integer min/max bounds with a range no larger than 32767");
+            return 0;
+        }
+        unsigned range = (unsigned)(maximum - minimum + 1);
+        return buffer_append(&ctx->body, "        VM_RAND %s, %.0f, %u\n",
+                             destination, minimum, range);
+    }
     if(!strcmp(operation,"set")){
         if(!strcmp(other,"var")){
             char id[GBS_MODEL_TEXT_CAP]="",value[SC_TEXT_CAP]="";
