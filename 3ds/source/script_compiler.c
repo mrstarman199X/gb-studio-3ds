@@ -1200,6 +1200,142 @@ static int emit_variable_increment(ScContext *ctx, const char *symbol, int decre
         symbol, decrement ? ".SUB" : ".ADD", symbol);
 }
 
+
+static int resolve_constant_value(ScContext *ctx, const char *id, int *value) {
+    for (size_t i = 0; i < ctx->constant_count; i++) {
+        if (strcmp(ctx->constants[i].id, id) == 0) {
+            *value = ctx->constants[i].value;
+            return 1;
+        }
+    }
+    snprintf(ctx->error, sizeof(ctx->error),
+             "Constant %s does not exist in the project variables resource",
+             id ? id : "");
+    return 0;
+}
+
+static int emit_script_value_rpn(ScContext *ctx,
+                                 const GbsJsonDocument *document,
+                                 const char *pointer,
+                                 unsigned depth) {
+    if (depth > 24u) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "ScriptValue expression exceeds the native nesting limit");
+        return 0;
+    }
+
+    GbsJsonValueType json_type =
+        gbs_json_document_value_type(document, pointer);
+    if (json_type == GBS_JSON_NUMBER) {
+        double value = 0;
+        if (!gbs_json_document_read_number(document, pointer, &value) ||
+            floor(value) != value || value < -32768.0 || value > 65535.0) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "RPN numeric values must be integers from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "            .R_INT16 %.0f\n", value);
+    }
+    if (json_type != GBS_JSON_OBJECT) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "ScriptValue must be a GB Studio value object");
+        return 0;
+    }
+
+    char type_path[GBS_SCRIPT_MAX_PATH], value_path[GBS_SCRIPT_MAX_PATH];
+    char value_type[32] = "";
+    if (!append_pointer(type_path, sizeof(type_path), pointer, "type") ||
+        !gbs_json_document_read_string(document, type_path, value_type, sizeof(value_type))) {
+        snprintf(ctx->error, sizeof(ctx->error), "ScriptValue is missing its type");
+        return 0;
+    }
+
+    if (strcmp(value_type, "add") == 0 ||
+        strcmp(value_type, "sub") == 0 ||
+        strcmp(value_type, "mul") == 0 ||
+        strcmp(value_type, "div") == 0 ||
+        strcmp(value_type, "mod") == 0) {
+        return emit_script_value_assignment(ctx, event, value_pointer, destination);
+    }
+
+    if (strcmp(value_type, "number") == 0) {
+        double value = 0;
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_number(document, value_path, &value) ||
+            floor(value) != value || value < -32768.0 || value > 65535.0) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "ScriptValue number must be an integer from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "            .R_INT16 %.0f\n", value);
+    }
+    if (strcmp(value_type, "true") == 0)
+        return buffer_append(&ctx->body, "            .R_INT8 1\n");
+    if (strcmp(value_type, "false") == 0)
+        return buffer_append(&ctx->body, "            .R_INT8 0\n");
+
+    if (strcmp(value_type, "variable") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "ScriptValue variable reference is invalid");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "            .R_REF %s\n", symbol);
+    }
+    if (strcmp(value_type, "constant") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        int value = 0;
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)) ||
+            !resolve_constant_value(ctx, id, &value)) return 0;
+        return buffer_append(&ctx->body, "            .R_INT16 %d\n", value);
+    }
+
+    const char *operator = NULL;
+    if (strcmp(value_type, "add") == 0) operator = ".ADD";
+    else if (strcmp(value_type, "sub") == 0) operator = ".SUB";
+    else if (strcmp(value_type, "mul") == 0) operator = ".MUL";
+    else if (strcmp(value_type, "div") == 0) operator = ".DIV";
+    else if (strcmp(value_type, "mod") == 0) operator = ".MOD";
+    else {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "ScriptValue type '%s' is not yet supported by the native RPN compiler",
+                 value_type);
+        return 0;
+    }
+
+    char left_path[GBS_SCRIPT_MAX_PATH], right_path[GBS_SCRIPT_MAX_PATH];
+    if (!append_pointer(left_path, sizeof(left_path), pointer, "valueA") ||
+        !append_pointer(right_path, sizeof(right_path), pointer, "valueB")) {
+        snprintf(ctx->error, sizeof(ctx->error), "ScriptValue arithmetic path is too long");
+        return 0;
+    }
+    if (!emit_script_value_rpn(ctx, document, left_path, depth + 1u) ||
+        !emit_script_value_rpn(ctx, document, right_path, depth + 1u)) return 0;
+    return buffer_append(&ctx->body, "            .R_OPERATOR %s\n", operator);
+}
+
+static int emit_script_value_assignment(ScContext *ctx,
+                                        const GbsScriptEvent *event,
+                                        const char *value_pointer,
+                                        const char *destination_symbol) {
+    size_t initial_length = ctx->body.length;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, value_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET %s\n"
+            "            .R_STOP\n", destination_symbol)) {
+        /* Drop the incomplete RPN block so no malformed assembly is retained. */
+        ctx->body.length = initial_length;
+        if (ctx->body.data) ctx->body.data[initial_length] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
 static int compile_variable_set(ScContext *ctx, const GbsScriptEvent *event) {
     char destination_id[GBS_MODEL_TEXT_CAP] = "";
     char destination[SC_TEXT_CAP] = "";
