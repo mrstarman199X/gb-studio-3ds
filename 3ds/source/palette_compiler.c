@@ -354,6 +354,62 @@ int gbs_compile_project_palettes(const char *project_root,
             goto fail;
         }
     }
+    if (scene_count) {
+        char map_path[PALETTE_PATH_CAP], map_tmp[PALETTE_PATH_CAP];
+        if (snprintf(map_path, sizeof(map_path), "%s/include/data/scene_palette_map.h", build_root) >= (int)sizeof(map_path) ||
+            snprintf(map_tmp, sizeof(map_tmp), "%s.tmp", map_path) >= (int)sizeof(map_tmp)) {
+            palette_error(error, error_capacity, "Scene palette map path is too long");
+            goto fail;
+        }
+        FILE *map = fopen(map_tmp, "wb");
+        if (!map) {
+            palette_error(error, error_capacity, "Could not create generated scene palette map");
+            goto fail;
+        }
+        fputs("#ifndef GB_STUDIO_SCENE_PALETTE_MAP_H\n#define GB_STUDIO_SCENE_PALETTE_MAP_H\n\n", map);
+        for (size_t i = 0; i < palette_count; i++)
+            fprintf(map, "#include \"palette_%lu.h\"\n", (unsigned long)i);
+        fputc('\n', map);
+        size_t map_index = 0;
+        for (size_t i = 0; i < project->resource_count; i++) {
+            const GbsResource *resource = &project->resources[i];
+            if (strcmp(resource->type, "scene") != 0) continue;
+            GbsJsonDocument scene = {0};
+            char symbol[GBS_MODEL_TEXT_CAP] = "";
+            if (!gbs_json_document_open(&scene, resource->path) ||
+                !gbs_json_document_read_string(&scene, "/symbol", symbol, sizeof(symbol))) {
+                if (scene.json_data) gbs_json_document_close(&scene);
+                fclose(map); remove(map_tmp);
+                palette_error(error, error_capacity, "Could not read scene symbol for palette map");
+                goto fail;
+            }
+            gbs_json_document_close(&scene);
+            if (!symbol[0] || map_index >= scene_count) {
+                fclose(map); remove(map_tmp);
+                palette_error(error, error_capacity, "Scene symbol or palette order is invalid");
+                goto fail;
+            }
+            for (size_t c = 0; symbol[c]; c++) {
+                unsigned char ch = (unsigned char)symbol[c];
+                if (!(isalnum(ch) || ch == '_')) {
+                    fclose(map); remove(map_tmp);
+                    palette_error(error, error_capacity, "Scene symbol is unsafe for palette macros");
+                    goto fail;
+                }
+            }
+            fprintf(map, "#define SCENE_BG_PALETTE_%s palette_%u\n", symbol, (unsigned)bg_indexes[map_index]);
+            fprintf(map, "#define SCENE_ACTOR_PALETTE_%s palette_%u\n", symbol, (unsigned)actor_indexes[map_index]);
+            map_index++;
+        }
+        fputs("\n#endif\n", map);
+        int map_ok = map_index == scene_count && !ferror(map);
+        if (fclose(map) != 0) map_ok = 0;
+        if (!map_ok || rename(map_tmp, map_path) != 0) {
+            remove(map_tmp);
+            palette_error(error, error_capacity, "Could not finish generated scene palette map");
+            goto fail;
+        }
+    }
     report->palette_scene_mappings = scene_count;
     free(palettes); free(bg_indexes); free(actor_indexes);
     free(project); gbs_json_document_close(&settings);

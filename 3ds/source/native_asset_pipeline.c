@@ -69,6 +69,7 @@ int gbs_compile_project_native_assets(const char *project_root,
     RUN_PASS(gbs_compile_project_emotes, "Emote");
     RUN_PASS(gbs_compile_project_sprites, "Sprite");
     RUN_PASS(gbs_compile_project_scripts, "Script");
+    if (scenes) RUN_PASS(gbs_compile_project_scene_data, "Scene data");
 
     if (error && error_capacity) error[0] = '\0';
     return 1;

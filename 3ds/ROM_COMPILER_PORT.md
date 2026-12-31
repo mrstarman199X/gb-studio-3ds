@@ -73,6 +73,12 @@ The native script pass emits original-engine `.s` and header outputs for the lin
 4. **ROM link and validation.** Feed generated data into the original GBVM/GBDK link stage in `3ds/gb/Makefile` and generate a standard `.gb` ROM. This still needs the complete compiler-generated data and an ARM11-capable toolchain strategy.
 5. **Editor integration.** Connect the native project/resource model and compiler to the two-screen editor. Add richer sprite states, directional animations, backgrounds, scenes, event editing, and project settings.
 
+## Native scene, actor, and trigger records
+
+The native scene-data pass emits GBVM `scene_t`, `actor_t`, and `trigger_t` records from GB Studio scene resources. It reads the embedded actor/trigger arrays in their original order, resolves each actor's sprite and sprite bounds, converts tile or pixel actor coordinates, retains fractional move speeds, and maps direction, animation speed, persistence, pinning, and collision groups/flags. It connects scene backgrounds, collision tables, player sprites, palette aliases, actor/trigger arrays, and the currently supported initialization/interaction scripts to their generated symbols.
+
+The pass intentionally stops on unsupported event forms (such as actor start/update scripts, collision-condition branches, and scene hit scripts), nonempty parallax, or custom scroll bounds. These are not silently discarded. Trigger enter/leave scripts share one current GBVM symbol and therefore both being nonempty is rejected. Full script semantics, trigger flags beyond the default mode, parallax data, exclusive sprite/tile reservation, and complete project dependency ordering remain unfinished.
+
 ## Current status
 
 The native 3DS application, project creation, project inspection, four-frame sprite authoring, and project-integrated microphone sound authoring are implemented and cross-compiled by CI. The complete GB Studio editor and the original ROM compiler are **not yet ported**. No `.gb` ROM build is claimed by this branch at this stage.
