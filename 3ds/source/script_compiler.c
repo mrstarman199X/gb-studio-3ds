@@ -1174,6 +1174,109 @@ static int compile_variable_set(ScContext *ctx, const GbsScriptEvent *event) {
     return 0;
 }
 
+static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
+    char destination_id[GBS_MODEL_TEXT_CAP] = "", destination[SC_TEXT_CAP] = "";
+    char operation[16] = "set", other[16] = "true";
+    if (!read_argument_string(event,"vectorX",destination_id,sizeof(destination_id)) ||
+        !resolve_variable(ctx,destination_id,destination,sizeof(destination))) {
+        if(!ctx->error[0])snprintf(ctx->error,sizeof(ctx->error),"Variable math has an invalid destination");
+        return 0;
+    }
+    (void)read_argument_string(event,"operation",operation,sizeof(operation));
+    (void)read_argument_string(event,"other",other,sizeof(other));
+    if(!strcmp(operation,"set")){
+        if(!strcmp(other,"var")){
+            char id[GBS_MODEL_TEXT_CAP]="",value[SC_TEXT_CAP]="";
+            if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+               !resolve_variable(ctx,id,value,sizeof(value)))return 0;
+            return buffer_append(&ctx->body,"        VM_SET %s, %s\n",destination,value);
+        }
+        if(!strcmp(other,"true"))return buffer_append(&ctx->body,"        VM_SET_CONST %s, 1\n",destination);
+        if(!strcmp(other,"false"))return buffer_append(&ctx->body,"        VM_SET_CONST %s, 0\n",destination);
+        if(!strcmp(other,"val")){
+            char pointer[GBS_SCRIPT_MAX_PATH];double value=0;
+            if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+               !gbs_json_document_read_number(event->document,pointer,&value)||
+               floor(value)!=value||value<-32768||value>32767){
+                snprintf(ctx->error,sizeof(ctx->error),"Variable set value must be an integer from -32768 to 32767");return 0;
+            }
+            return buffer_append(&ctx->body,"        VM_SET_CONST %s, %.0f\n",destination,value);
+        }
+        snprintf(ctx->error,sizeof(ctx->error),"Variable set operand '%s' is not supported",other);return 0;
+    }
+    const char *op=NULL;
+    if(!strcmp(operation,"add"))op=".ADD";
+    else if(!strcmp(operation,"sub"))op=".SUB";
+    else if(!strcmp(operation,"mul"))op=".MUL";
+    else if(!strcmp(operation,"div"))op=".DIV";
+    else if(!strcmp(operation,"mod"))op=".MOD";
+    if(!op){snprintf(ctx->error,sizeof(ctx->error),"Variable math operation '%s' is not supported",operation);return 0;}
+    int clamp=0;char pointer[GBS_SCRIPT_MAX_PATH];
+    if(args_pointer(pointer,sizeof(pointer),event,"clamp"))
+        (void)gbs_json_document_read_boolean(event->document,pointer,&clamp);
+    if(clamp&&!buffer_append(&ctx->body,"            .R_INT16 0\n            .R_INT16 255\n"))return 0;
+    if(!buffer_append(&ctx->body,"            .R_REF %s\n",destination))return 0;
+    if(!strcmp(other,"var")){
+        char id[GBS_MODEL_TEXT_CAP]="",value[SC_TEXT_CAP]="";
+        if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+           !resolve_variable(ctx,id,value,sizeof(value)))return 0;
+        if(!buffer_append(&ctx->body,"            .R_REF %s\n",value))return 0;
+    }else if(!strcmp(other,"true")||!strcmp(other,"false")){
+        if(!buffer_append(&ctx->body,"            .R_INT16 %d\n",!strcmp(other,"true")?1:0))return 0;
+    }else if(!strcmp(other,"val")){
+        double value=0;
+        if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+           !gbs_json_document_read_number(event->document,pointer,&value)||
+           floor(value)!=value||value<-32768||value>32767){
+            snprintf(ctx->error,sizeof(ctx->error),"Variable math operand must be an integer from -32768 to 32767");return 0;
+        }
+        if(value==0)return 1;
+        if(!buffer_append(&ctx->body,"            .R_INT16 %.0f\n",value))return 0;
+    }else{
+        snprintf(ctx->error,sizeof(ctx->error),"Variable math operand '%s' is not supported",other);return 0;
+    }
+    if(!buffer_append(&ctx->body,"            .R_OPERATOR %s\n",op))return 0;
+    if(clamp&&!buffer_append(&ctx->body,"            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n"))return 0;
+    return buffer_append(&ctx->body,
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",destination);
+}
+
+static int compile_variable_flags(ScContext *ctx, const GbsScriptEvent *event,
+                                  int clear_flags) {
+    char id[GBS_MODEL_TEXT_CAP]="",variable[SC_TEXT_CAP]="";
+    if(!read_argument_string(event,"variable",id,sizeof(id))||
+       !resolve_variable(ctx,id,variable,sizeof(variable))){
+        if(!ctx->error[0])snprintf(ctx->error,sizeof(ctx->error),"Flag event has an invalid variable");
+        return 0;
+    }
+    unsigned mask=0;
+    for(unsigned i=0;i<16;i++){
+        char key[16],pointer[GBS_SCRIPT_MAX_PATH];int enabled=0;
+        snprintf(key,sizeof(key),"flag%u",i+1u);
+        if(!args_pointer(pointer,sizeof(pointer),event,key))return 0;
+        (void)gbs_json_document_read_boolean(event->document,pointer,&enabled);
+        if(enabled)mask|=1u<<i;
+    }
+    if(clear_flags)return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT16 -1\n"
+        "            .R_INT16 %u\n"
+        "            .R_OPERATOR .B_XOR\n"
+        "            .R_OPERATOR .B_AND\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",variable,mask,variable);
+    return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT16 %u\n"
+        "            .R_OPERATOR .B_OR\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",variable,mask,variable);
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
@@ -1282,6 +1385,13 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return emit_variable_increment(ctx, symbol,
                strcmp(event->command, "EVENT_DEC_VALUE") == 0);
     }
+
+    if (strcmp(event->command, "EVENT_VARIABLE_MATH") == 0)
+        return compile_variable_math(ctx, event);
+    if (strcmp(event->command, "EVENT_ADD_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 1);
 
     if (strcmp(event->command, "EVENT_SET_VALUE") == 0)
         return compile_variable_set(ctx, event);

@@ -79,6 +79,10 @@ The native scene-data pass emits GBVM `scene_t`, `actor_t`, and `trigger_t` reco
 
 The pass intentionally stops on unsupported event forms (such as actor start/update scripts, collision-condition branches, and scene hit scripts), nonempty parallax, or custom scroll bounds. These are not silently discarded. Trigger enter/leave scripts share one current GBVM symbol and therefore both being nonempty is rejected. Full script semantics, trigger flags beyond the default mode, parallax data, exclusive sprite/tile reservation, and complete project dependency ordering remain unfinished.
 
+## Extended variable and flag events
+
+The native linear GBVM script compiler now supports GB Studio `EVENT_VARIABLE_MATH` for set/add/subtract/multiply/divide/modulo operations with variable, boolean, and integer operands, including the standard 0–255 clamp option. It also supports `EVENT_ADD_FLAGS` and `EVENT_CLEAR_FLAGS` by reading the 16 individual flag toggles and emitting GBVM bitwise RPN operations. Random operands remain unsupported until temporary-local allocation can be matched safely; comparison branches, random ranges, loops, dialogue, actor movement, and many other event families remain unported.
+
 ## Current status
 
 The native 3DS application, project creation, project inspection, four-frame sprite authoring, and project-integrated microphone sound authoring are implemented and cross-compiled by CI. The complete GB Studio editor and the original ROM compiler are **not yet ported**. No `.gb` ROM build is claimed by this branch at this stage.
