@@ -30,6 +30,8 @@ typedef struct {
 } GbsProject;
 
 int gbs_project_open(const char *project_root, GbsProject *project);
+int gbs_project_validate_unique_resources(const GbsProject *project,
+                                          char *error, size_t error_capacity);
 const GbsResource *gbs_project_resource(const GbsProject *project, size_t index);
 size_t gbs_project_count_type(const GbsProject *project, const char *type);
 const GbsResource *gbs_project_find_id(const GbsProject *project, const char *id);

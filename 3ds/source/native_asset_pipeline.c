@@ -23,6 +23,23 @@ int gbs_compile_project_native_assets(const char *project_root,
                                       const char *build_root,
                                       GbsNativeCompileReport *report,
                                       char *error, size_t error_capacity) {
+    GbsProject *validation_project = (GbsProject *)malloc(sizeof(*validation_project));
+    if (!validation_project) {
+        if (error && error_capacity)
+            snprintf(error, error_capacity, "Not enough memory for project resource validation");
+        return 0;
+    }
+    if (!gbs_project_open(project_root, validation_project)) {
+        free(validation_project);
+        if (error && error_capacity)
+            snprintf(error, error_capacity, "Could not open GB Studio project metadata");
+        return 0;
+    }
+    int project_valid = gbs_project_validate_unique_resources(
+        validation_project, error, error_capacity);
+    free(validation_project);
+    if (!project_valid) return 0;
+
     if (!project_root || !project_root[0] ||
         !build_root || !build_root[0] || !report) {
         return pipeline_error(error, error_capacity,

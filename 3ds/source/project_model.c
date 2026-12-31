@@ -973,3 +973,48 @@ int gbs_json_document_object_read_key(const GbsJsonDocument *document,
     }
     return 0;
 }
+
+
+int gbs_project_validate_unique_resources(const GbsProject *project,
+                                          char *error, size_t error_capacity) {
+    if (error && error_capacity) error[0] = '\0';
+    if (!project) {
+        if (error && error_capacity)
+            snprintf(error, error_capacity, "Project model is missing");
+        return 0;
+    }
+    if (project->truncated) {
+        if (error && error_capacity)
+            snprintf(error, error_capacity, "Project resource index is truncated");
+        return 0;
+    }
+    if (project->invalid_resource_count) {
+        if (error && error_capacity)
+            snprintf(error, error_capacity,
+                     "Project contains %lu malformed resource files",
+                     (unsigned long)project->invalid_resource_count);
+        return 0;
+    }
+
+    for (size_t i = 0; i < project->resource_count; i++) {
+        const GbsResource *resource = &project->resources[i];
+        if (!resource->valid_json || !resource->type[0] || !resource->id[0]) {
+            if (error && error_capacity)
+                snprintf(error, error_capacity,
+                         "Project resource %lu has no valid type or ID",
+                         (unsigned long)i);
+            return 0;
+        }
+        for (size_t j = 0; j < i; j++) {
+            const GbsResource *previous = &project->resources[j];
+            if (strcmp(resource->id, previous->id) == 0) {
+                if (error && error_capacity)
+                    snprintf(error, error_capacity,
+                             "Duplicate GB Studio resource ID '%s' (%s and %s)",
+                             resource->id, previous->type, resource->type);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
