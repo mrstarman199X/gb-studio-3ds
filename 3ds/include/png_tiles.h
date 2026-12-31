@@ -49,6 +49,11 @@ int gbs_compile_png_tiles(const char *png_path, const GbsPngTileOptions *options
 void gbs_compiled_png_tiles_destroy(GbsCompiledPngTiles *output);
 
 
+/* Decode a GB Studio sprite PNG to transparent/light/mid/dark pixel indexes. */
+int gbs_read_png_sprite_pixels(const char *png_path, uint16_t *width,
+                               uint16_t *height, uint8_t **pixels,
+                               char *error, size_t error_capacity);
+
 /* Load a tileset image as raw row-major 2bpp tiles without deduplication. */
 int gbs_read_png_tile_sheet(const char *png_path, uint16_t *tiles_wide,
                             uint16_t *tiles_high, uint8_t **tile_data,

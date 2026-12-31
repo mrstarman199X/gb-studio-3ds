@@ -963,3 +963,86 @@ int gbs_write_gbvm_palette_data(const char *build_root, unsigned palette_index,
     set_error(error, error_capacity, "");
     return 1;
 }
+
+
+/* Decode a GB Studio sprite sheet to transparent/light/mid/dark pixel indexes. */
+int gbs_read_png_sprite_pixels(const char *png_path, uint16_t *width_out,
+                               uint16_t *height_out, uint8_t **pixels_out,
+                               char *error, size_t error_capacity) {
+    if (!png_path || !width_out || !height_out || !pixels_out) {
+        set_error(error, error_capacity, "Missing sprite PNG output arguments");
+        return 0;
+    }
+    *width_out = 0;
+    *height_out = 0;
+    *pixels_out = NULL;
+    FILE *file = fopen(png_path, "rb");
+    if (!file) {
+        set_error(error, error_capacity, "Could not open sprite PNG");
+        return 0;
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        set_error(error, error_capacity, "Could not seek sprite PNG");
+        return 0;
+    }
+    long file_length = ftell(file);
+    if (file_length < 8 || (unsigned long)file_length > GBS_PNG_MAX_FILE_BYTES ||
+        file_length > INT_MAX || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        set_error(error, error_capacity, "Sprite PNG is empty or exceeds the 16 MiB import limit");
+        return 0;
+    }
+    stbi_uc *file_data = (stbi_uc *)malloc((size_t)file_length);
+    if (!file_data) {
+        fclose(file);
+        set_error(error, error_capacity, "Not enough memory to read sprite PNG");
+        return 0;
+    }
+    size_t bytes_read = fread(file_data, 1, (size_t)file_length, file);
+    int io_ok = bytes_read == (size_t)file_length && !ferror(file);
+    fclose(file);
+    if (!io_ok) {
+        free(file_data);
+        set_error(error, error_capacity, "Could not read complete sprite PNG");
+        return 0;
+    }
+    int width = 0, height = 0, channels = 0;
+    stbi_uc *rgba = stbi_load_from_memory(file_data, (int)file_length,
+                                          &width, &height, &channels, 4);
+    free(file_data);
+    (void)channels;
+    if (!rgba) {
+        set_error(error, error_capacity, "PNG decoder rejected the sprite image");
+        return 0;
+    }
+    if (width < 8 || height < 8 || width > 2040 || height > 2040 ||
+        (uint64_t)(unsigned)width * (uint64_t)(unsigned)height * 4u >
+            8u * 1024u * 1024u) {
+        stbi_image_free(rgba);
+        set_error(error, error_capacity, "Sprite image exceeds the 8 MiB decoded image limit or has invalid dimensions");
+        return 0;
+    }
+    size_t count = (size_t)width * (size_t)height;
+    uint8_t *pixels = (uint8_t *)malloc(count);
+    if (!pixels) {
+        stbi_image_free(rgba);
+        set_error(error, error_capacity, "Not enough memory for indexed sprite pixels");
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint8_t r = rgba[i*4u], g = rgba[i*4u+1u];
+        uint8_t b = rgba[i*4u+2u], a = rgba[i*4u+3u];
+        if ((g > 249u && r < 180u && b < 20u) ||
+            (b >= 200u && g < 20u) || a < 200u) pixels[i] = 0;
+        else if (g >= 205u) pixels[i] = 1;
+        else if (g >= 130u) pixels[i] = 2;
+        else pixels[i] = 3;
+    }
+    stbi_image_free(rgba);
+    *width_out = (uint16_t)width;
+    *height_out = (uint16_t)height;
+    *pixels_out = pixels;
+    set_error(error, error_capacity, "");
+    return 1;
+}

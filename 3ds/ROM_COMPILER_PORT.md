@@ -51,6 +51,12 @@ The native font compiler now reads GB Studio font PNG sheets and companion `.jso
 
 The native asset compiler now converts project avatar and emote PNG sheets into the original GBVM 2bpp tile-array resources. It applies GB Studio's separate grayscale tile palette and sprite transparency palette, preserves the desktop row/column tile ordering differences, emits emote C/header pairs, and groups avatars into 16-entry avatar font resources with the same index table/font descriptor layout as the desktop compiler. It validates resource dimensions and limits per-image decode memory on the Old 3DS.
 
+## Native sprite-data pass
+
+A native sprite pass now reads GB Studio sprite resources and their PNG sheets. It uses the editor's transparent-key and green-channel pixel indexes, applies per-frame occlusion masks, deduplicates visible tiles with horizontal/vertical flip matching, converts tiles to Game Boy 2bpp, splits CGB-only sprite tiles across the two object VRAM banks, and emits GBVM `spritesheet_t` data with the original eight-direction animation mapping and frame-order tables. The importer supports the standard animation types and 8x8/8x16 sprite modes. Empty sprite collections are accepted, while malformed sprite metadata, duplicate C symbols, missing PNGs, and hardware-limit overflows fail explicitly.
+
+This pass currently compiles all indexed sprite resources in deterministic symbol order. It is not yet connected to the complete scene/actor dependency graph or ROM export orchestration. CGB-only allocation currently uses project-level `colorMode`, rather than GB Studio's per-referenced-sprite mode resolution. The full event-to-GBVM script compiler, resource reachability, music formats, and the final GBDK toolchain path remain separate work.
+
 ## Required compiler milestones
 
 1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The native JSON/resource model includes bounded nested JSON Pointer access, cached document traversal, recursive script-event walking, and schema-preserving field writers. The native PNG compiler emits monochrome background data, raw-order GBVM tileset_t resources, and flattened monochrome scene tilemap backgrounds. CGB scene attributes, palette extraction, autotile resolution, full cross-reference validation, and the rest of compileData remain outstanding.
