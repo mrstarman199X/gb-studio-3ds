@@ -22,6 +22,20 @@ typedef struct {
 } ScBuffer;
 
 typedef struct {
+    char id[GBS_MODEL_TEXT_CAP];
+    char symbol[SC_TEXT_CAP];
+    size_t offset;
+    int is_array;
+    int used;
+} ScVariable;
+
+typedef struct {
+    char id[GBS_MODEL_TEXT_CAP];
+    char symbol[SC_TEXT_CAP];
+    int value;
+} ScConstant;
+
+typedef struct {
     char build_root[SC_PATH_CAP];
     char current_key[SC_PATH_CAP];
     char current_symbol[SC_TEXT_CAP];
@@ -31,6 +45,12 @@ typedef struct {
     int has_wait_local;
     int has_wait_call;
     int has_fade_dependency;
+    ScVariable *variables;
+    size_t variable_count;
+    size_t variable_capacity;
+    ScConstant *constants;
+    size_t constant_count;
+    size_t next_variable_offset;
     size_t compiled_count;
     char error[512];
 } ScContext;
@@ -129,6 +149,294 @@ static int path_join(char *out, size_t cap, const char *a, const char *b) {
     int n = snprintf(out, cap, "%s%s%s", a, (a[0] && a[strlen(a)-1] == '/') ? "" : "/", b);
     return n >= 0 && (size_t)n < cap;
 }
+
+static void to_asm_symbol(const char *input, char *output, size_t capacity) {
+    size_t used = 0;
+    if (!capacity) return;
+    for (size_t i = 0; input && input[i] && used + 1 < capacity; i++) {
+        unsigned char c = (unsigned char)input[i];
+        output[used++] = (char)(isalnum(c) ? toupper(c) : '_');
+    }
+    output[used] = '\0';
+}
+
+static int append_index(char *out, size_t cap,
+                        const char *base, size_t index) {
+    size_t used = strlen(base);
+    if (used + 2 >= cap) return 0;
+    int n = snprintf(out + used, cap - used, "/%lu", (unsigned long)index);
+    return n >= 0 && (size_t)n < cap - used;
+}
+
+static int read_field_string(const GbsJsonDocument *document,
+                             const char *base, const char *key,
+                             char *out, size_t capacity) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    return append_pointer(pointer, sizeof(pointer), base, key) &&
+           gbs_json_document_read_string(document, pointer, out, capacity);
+}
+
+static int load_project_variables(const GbsProject *project, ScContext *ctx) {
+    const GbsResource *resource = NULL;
+    for (size_t i = 0; i < project->resource_count; i++) {
+        const GbsResource *candidate = &project->resources[i];
+        if (strcmp(candidate->type, "variables") == 0) {
+            if (resource) {
+                snprintf(ctx->error, sizeof(ctx->error),
+                         "Project contains multiple variables resources");
+                return 0;
+            }
+            resource = candidate;
+        }
+    }
+    if (!resource) return 1;
+
+    GbsJsonDocument document;
+    if (!gbs_json_document_open(&document, resource->path)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not read project variables resource");
+        return 0;
+    }
+
+    size_t variables = 0, constants = 0;
+    if (!gbs_json_document_array_length(&document, "/variables", &variables) ||
+        !gbs_json_document_array_length(&document, "/constants", &constants) ||
+        variables > 1024 || constants > 1024) {
+        gbs_json_document_close(&document);
+        snprintf(ctx->error, sizeof(ctx->error), "Project variable or constant table exceeds the native limit");
+        return 0;
+    }
+
+    ctx->variable_capacity = variables + 16u;
+    ctx->variables = (ScVariable *)calloc(ctx->variable_capacity ? ctx->variable_capacity : 1u,
+                                          sizeof(ScVariable));
+    ctx->constants = constants
+        ? (ScConstant *)calloc(constants, sizeof(ScConstant)) : NULL;
+    if (!ctx->variables || (constants && !ctx->constants)) {
+        gbs_json_document_close(&document);
+        snprintf(ctx->error, sizeof(ctx->error), "Not enough memory for project variable tables");
+        return 0;
+    }
+
+    for (size_t i = 0; i < variables; i++) {
+        char base[GBS_SCRIPT_MAX_PATH], type[24] = "", raw_symbol[SC_TEXT_CAP] = "";
+        if (!append_index(base, sizeof(base), "/variables", i) ||
+            !read_field_string(&document, base, "id", ctx->variables[i].id,
+                               sizeof(ctx->variables[i].id)) ||
+            !read_field_string(&document, base, "symbol", raw_symbol, sizeof(raw_symbol)) ||
+            !read_field_string(&document, base, "type", type, sizeof(type))) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Project variable metadata is incomplete");
+            return 0;
+        }
+        to_asm_symbol(raw_symbol, ctx->variables[i].symbol,
+                      sizeof(ctx->variables[i].symbol));
+        ctx->variables[i].is_array = strcmp(type, "array") == 0;
+        ctx->variables[i].offset = (size_t)-1;
+        ctx->variable_count++;
+    }
+
+    for (size_t i = 0; i < constants; i++) {
+        char base[GBS_SCRIPT_MAX_PATH], raw_symbol[SC_TEXT_CAP] = "";
+        double value = 0;
+        if (!append_index(base, sizeof(base), "/constants", i) ||
+            !read_field_string(&document, base, "id", ctx->constants[i].id,
+                               sizeof(ctx->constants[i].id)) ||
+            !read_field_string(&document, base, "symbol", raw_symbol,
+                               sizeof(raw_symbol))) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Project constant metadata is incomplete");
+            return 0;
+        }
+        char value_path[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(value_path, sizeof(value_path), base, "value") ||
+            !gbs_json_document_read_number(&document, value_path, &value) ||
+            value < -32768.0 || value > 65535.0 || floor(value) != value) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Project constant value is not an integer GBVM constant");
+            return 0;
+        }
+        to_asm_symbol(raw_symbol, ctx->constants[i].symbol,
+                      sizeof(ctx->constants[i].symbol));
+        ctx->constants[i].value = (int)value;
+        ctx->constant_count++;
+    }
+
+    gbs_json_document_close(&document);
+    return 1;
+}
+
+static int resolve_variable(ScContext *ctx, const char *raw_id,
+                            char *symbol, size_t symbol_capacity) {
+    if (!raw_id || !raw_id[0] || strcmp(raw_id, "LAST_VARIABLE") == 0) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "The variable reference is empty or uses the unported LAST_VARIABLE alias");
+        return 0;
+    }
+
+    char id[GBS_MODEL_TEXT_CAP];
+    if (strlen(raw_id) >= sizeof(id)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable id is too long");
+        return 0;
+    }
+    snprintf(id, sizeof(id), "%s", raw_id);
+
+    char *end = NULL;
+    long numeric_id = strtol(id, &end, 10);
+    int is_numeric_id = end && *end == '\0' && id[0] != '\0';
+    if (is_numeric_id) {
+        if (numeric_id < 0 || numeric_id > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "Numeric variable id is outside GB Studio's range");
+            return 0;
+        }
+        snprintf(id, sizeof(id), "%ld", numeric_id);
+    }
+
+    size_t index = ctx->variable_count;
+    for (size_t i = 0; i < ctx->variable_count; i++) {
+        if (strcmp(ctx->variables[i].id, id) == 0) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index == ctx->variable_count) {
+        if (!is_numeric_id) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Variable %s does not exist in the project's variables resource", raw_id);
+            return 0;
+        }
+        if (ctx->variable_count == ctx->variable_capacity) {
+            size_t next = ctx->variable_capacity ? ctx->variable_capacity * 2u : 16u;
+            if (next > 1024u) {
+                snprintf(ctx->error, sizeof(ctx->error), "Too many project variables");
+                return 0;
+            }
+            ScVariable *grown = (ScVariable *)realloc(ctx->variables, next * sizeof(ScVariable));
+            if (!grown) {
+                snprintf(ctx->error, sizeof(ctx->error), "Not enough memory for synthetic variables");
+                return 0;
+            }
+            memset(grown + ctx->variable_capacity, 0,
+                   (next - ctx->variable_capacity) * sizeof(ScVariable));
+            ctx->variables = grown;
+            ctx->variable_capacity = next;
+        }
+        index = ctx->variable_count++;
+        snprintf(ctx->variables[index].id, sizeof(ctx->variables[index].id), "%s", id);
+        snprintf(ctx->variables[index].symbol, sizeof(ctx->variables[index].symbol),
+                 "VAR_%ld", numeric_id);
+        ctx->variables[index].offset = (size_t)-1;
+    }
+
+    ScVariable *variable = &ctx->variables[index];
+    if (strstr(variable->id, "__L") != NULL) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Local variables require GB Studio's entity-local variable compiler");
+        return 0;
+    }
+    if (variable->is_array) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Array variables require GB Studio's indexed-array compiler");
+        return 0;
+    }
+    if (!safe_symbol(variable->symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Variable %s has an invalid GBVM symbol", raw_id);
+        return 0;
+    }
+    if (!variable->used) {
+        if (ctx->next_variable_offset >= 256u) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Referenced project variables exceed the 256-byte GBVM global variable area");
+            return 0;
+        }
+        variable->used = 1;
+        variable->offset = ctx->next_variable_offset++;
+    }
+    if (strlen(variable->symbol) >= symbol_capacity) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable symbol buffer is too small");
+        return 0;
+    }
+    snprintf(symbol, symbol_capacity, "%s", variable->symbol);
+    return 1;
+}
+
+static int resolve_constant(ScContext *ctx, const char *id,
+                            char *symbol, size_t symbol_capacity) {
+    for (size_t i = 0; i < ctx->constant_count; i++) {
+        if (strcmp(ctx->constants[i].id, id) == 0) {
+            if (!safe_symbol(ctx->constants[i].symbol)) break;
+            snprintf(symbol, symbol_capacity, "%s", ctx->constants[i].symbol);
+            return 1;
+        }
+    }
+    snprintf(ctx->error, sizeof(ctx->error),
+             "Constant %s does not exist or has an invalid symbol", id ? id : "");
+    return 0;
+}
+
+static int write_global_tables(ScContext *ctx) {
+    char include_dir[SC_PATH_CAP], inc_path[SC_PATH_CAP], header_path[SC_PATH_CAP];
+    if (!path_join(include_dir, sizeof(include_dir), ctx->build_root, "include/data") ||
+        !mkdir_tree(include_dir) ||
+        !path_join(inc_path, sizeof(inc_path), include_dir, "game_globals.i") ||
+        !path_join(header_path, sizeof(header_path), include_dir, "game_globals.h")) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated global variable include files");
+        return 0;
+    }
+
+    char inc_tmp[SC_PATH_CAP], header_tmp[SC_PATH_CAP];
+    if (!path_join(inc_tmp, sizeof(inc_tmp), include_dir, "game_globals.i.tmp") ||
+        !path_join(header_tmp, sizeof(header_tmp), include_dir, "game_globals.h.tmp")) {
+        snprintf(ctx->error, sizeof(ctx->error), "Global variable include path is too long");
+        return 0;
+    }
+
+    FILE *inc = fopen(inc_tmp, "wb");
+    FILE *header = fopen(header_tmp, "wb");
+    if (!inc || !header) {
+        if (inc) fclose(inc);
+        if (header) fclose(header);
+        remove(inc_tmp);
+        remove(header_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not open generated global variable include files");
+        return 0;
+    }
+
+    int ok = fputs("#ifndef GAME_GLOBALS_H\n#define GAME_GLOBALS_H\n\n", header) >= 0;
+    for (size_t i = 0; ok && i < ctx->variable_count; i++) {
+        const ScVariable *variable = &ctx->variables[i];
+        if (!variable->used) continue;
+        if (fprintf(inc, "%s = %lu\n", variable->symbol,
+                    (unsigned long)variable->offset) < 0 ||
+            fprintf(header, "#define %s %lu\n", variable->symbol,
+                    (unsigned long)variable->offset) < 0) ok = 0;
+    }
+    if (ok && (fprintf(inc, "MAX_GLOBAL_VARS = %lu\n",
+                       (unsigned long)ctx->next_variable_offset) < 0 ||
+               fprintf(header, "#define MAX_GLOBAL_VARS %lu\n",
+                       (unsigned long)ctx->next_variable_offset) < 0)) ok = 0;
+    for (size_t i = 0; ok && i < ctx->constant_count; i++) {
+        const ScConstant *constant = &ctx->constants[i];
+        if (!constant->symbol[0]) continue;
+        if (fprintf(inc, "%s = %d\n", constant->symbol, constant->value) < 0 ||
+            fprintf(header, "#define %s %d\n", constant->symbol, constant->value) < 0)
+            ok = 0;
+    }
+    if (ok && fputs("\n#endif\n", header) < 0) ok = 0;
+    if (fclose(inc) != 0) ok = 0;
+    if (fclose(header) != 0) ok = 0;
+    if (!ok || rename(inc_tmp, inc_path) != 0 ||
+        rename(header_tmp, header_path) != 0) {
+        remove(inc_tmp);
+        remove(header_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not install global variable include files");
+        return 0;
+    }
+    return 1;
+}
+
+
 
 static int output_script(ScContext *ctx) {
     if (!ctx->current_open) return 1;
