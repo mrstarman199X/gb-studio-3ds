@@ -87,4 +87,13 @@ int gbs_project_script_walk(const GbsProject *project,
                             void *context,
                             GbsProjectScriptWalkStats *stats);
 
+/* Same resource traversal order as GB Studio's used-asset prepass:
+ * scene scripts first, followed by actor scripts, then trigger scripts. */
+int gbs_project_script_walk_asset_order(
+    const GbsProject *project,
+    GbsProjectScriptEventVisitor visitor,
+    void *context,
+    GbsProjectScriptWalkStats *stats
+);
+
 #endif

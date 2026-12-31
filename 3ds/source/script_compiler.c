@@ -1556,6 +1556,55 @@ static int compile_empty_scene_initializers(const GbsProject *project,
     return 1;
 }
 
+
+static int variable_discovery_bridge(const GbsScriptSource *source,
+                                     const GbsScriptEvent *event,
+                                     void *context) {
+    ScContext *ctx = (ScContext *)context;
+    if (event->commented || strcmp(source->owner_type, "customEvent") == 0)
+        return 1;
+
+    char id[GBS_MODEL_TEXT_CAP] = "";
+    char symbol[SC_TEXT_CAP] = "";
+    if (strcmp(event->command, "EVENT_SET_VALUE") == 0) {
+        if (!read_argument_string(event, "variable", id, sizeof(id)))
+            return 1;
+        if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
+
+        char value_pointer[GBS_SCRIPT_MAX_PATH];
+        char value_type_pointer[GBS_SCRIPT_MAX_PATH];
+        char value_pointer_nested[GBS_SCRIPT_MAX_PATH];
+        char value_type[32] = "";
+        if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value"))
+            return 1;
+        if (!append_pointer(value_type_pointer, sizeof(value_type_pointer),
+                            value_pointer, "type") ||
+            !gbs_json_document_read_string(event->document, value_type_pointer,
+                                           value_type, sizeof(value_type)))
+            return 1;
+        if (strcmp(value_type, "variable") == 0 &&
+            append_pointer(value_pointer_nested, sizeof(value_pointer_nested),
+                           value_pointer, "value") &&
+            gbs_json_document_read_string(event->document, value_pointer_nested,
+                                          id, sizeof(id))) {
+            if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_DEC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_FALSE") == 0) {
+        if (read_argument_string(event, "variable", id, sizeof(id)))
+            return resolve_variable(ctx, id, symbol, sizeof(symbol));
+        return 1;
+    }
+
+    (void)source;
+    return 1;
+}
+
 static int script_event_bridge(const GbsScriptSource *source,
                                const GbsScriptEvent *event,
                                void *context) {
@@ -1686,6 +1735,20 @@ int gbs_compile_project_scripts(const char *project_root,
 
     if (!load_project_variables(project, &context)) {
         set_error(error, error_capacity, context.error);
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    GbsProjectScriptWalkStats variable_stats;
+    if (!gbs_project_script_walk_asset_order(
+            project, variable_discovery_bridge, &context, &variable_stats) ||
+        variable_stats.truncated || variable_stats.invalid_event_count ||
+        variable_stats.malformed_field_count) {
+        set_error(error, error_capacity,
+                  context.error[0] ? context.error :
+                  "Could not resolve the project's global variable references in desktop order");
         free(context.variables);
         free(context.constants);
         free(project);

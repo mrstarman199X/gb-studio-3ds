@@ -314,10 +314,11 @@ static int walk_embedded_entities(const GbsProject *project,
     return 1;
 }
 
-int gbs_project_script_walk(const GbsProject *project,
-                            GbsProjectScriptEventVisitor visitor,
-                            void *context,
-                            GbsProjectScriptWalkStats *stats) {
+static int project_script_walk_internal(const GbsProject *project,
+                                        GbsProjectScriptEventVisitor visitor,
+                                        void *context,
+                                        GbsProjectScriptWalkStats *stats,
+                                        int desktop_asset_order) {
     static const char *const scene_start_keys[] = { "script" };
     static const char *const scene_hit_keys[] = {
         "playerHit1Script", "playerHit2Script", "playerHit3Script"
@@ -377,36 +378,60 @@ int gbs_project_script_walk(const GbsProject *project,
 
         int ok = 1;
         if (strcmp(resource->type, "scene") == 0) {
-            /* GB Studio concatenates actor start scripts before the scene script. */
-            ok = walk_embedded_entities(
-                project, resource, &document, "actors", "actor",
-                actor_start_keys, sizeof(actor_start_keys) / sizeof(actor_start_keys[0]),
-                visitor, context, stats);
-            if (ok && !stats->aborted && !stats->truncated) {
+            if (desktop_asset_order) {
+                static const char *const desktop_scene_keys[] = {
+                    "script", "playerHit1Script", "playerHit2Script", "playerHit3Script"
+                };
                 ok = walk_resource_fields(
                     project, resource, &document, owner_type,
                     resource->id, resource->name,
-                    scene_start_keys, sizeof(scene_start_keys) / sizeof(scene_start_keys[0]),
+                    desktop_scene_keys,
+                    sizeof(desktop_scene_keys) / sizeof(desktop_scene_keys[0]),
                     "", (size_t)-1, visitor, context, stats);
-            }
-            if (ok && !stats->aborted && !stats->truncated) {
-                ok = walk_resource_fields(
-                    project, resource, &document, owner_type,
-                    resource->id, resource->name,
-                    scene_hit_keys, sizeof(scene_hit_keys) / sizeof(scene_hit_keys[0]),
-                    "", (size_t)-1, visitor, context, stats);
-            }
-            if (ok && !stats->aborted && !stats->truncated) {
+                if (ok && !stats->aborted && !stats->truncated) {
+                    ok = walk_embedded_entities(
+                        project, resource, &document, "actors", "actor",
+                        actor_keys, sizeof(actor_keys) / sizeof(actor_keys[0]),
+                        visitor, context, stats);
+                }
+                if (ok && !stats->aborted && !stats->truncated) {
+                    ok = walk_embedded_entities(
+                        project, resource, &document, "triggers", "trigger",
+                        trigger_keys, sizeof(trigger_keys) / sizeof(trigger_keys[0]),
+                        visitor, context, stats);
+                }
+            } else {
+                /* GB Studio concatenates actor start scripts before the scene script. */
                 ok = walk_embedded_entities(
                     project, resource, &document, "actors", "actor",
-                    actor_other_keys, sizeof(actor_other_keys) / sizeof(actor_other_keys[0]),
+                    actor_start_keys, sizeof(actor_start_keys) / sizeof(actor_start_keys[0]),
                     visitor, context, stats);
-            }
-            if (ok && !stats->aborted && !stats->truncated) {
-                ok = walk_embedded_entities(
-                    project, resource, &document, "triggers", "trigger",
-                    trigger_keys, sizeof(trigger_keys) / sizeof(trigger_keys[0]),
-                    visitor, context, stats);
+                if (ok && !stats->aborted && !stats->truncated) {
+                    ok = walk_resource_fields(
+                        project, resource, &document, owner_type,
+                        resource->id, resource->name,
+                        scene_start_keys, sizeof(scene_start_keys) / sizeof(scene_start_keys[0]),
+                        "", (size_t)-1, visitor, context, stats);
+                }
+                if (ok && !stats->aborted && !stats->truncated) {
+                    ok = walk_resource_fields(
+                        project, resource, &document, owner_type,
+                        resource->id, resource->name,
+                        scene_hit_keys, sizeof(scene_hit_keys) / sizeof(scene_hit_keys[0]),
+                        "", (size_t)-1, visitor, context, stats);
+                }
+                if (ok && !stats->aborted && !stats->truncated) {
+                    ok = walk_embedded_entities(
+                        project, resource, &document, "actors", "actor",
+                        actor_other_keys, sizeof(actor_other_keys) / sizeof(actor_other_keys[0]),
+                        visitor, context, stats);
+                }
+                if (ok && !stats->aborted && !stats->truncated) {
+                    ok = walk_embedded_entities(
+                        project, resource, &document, "triggers", "trigger",
+                        trigger_keys, sizeof(trigger_keys) / sizeof(trigger_keys[0]),
+                        visitor, context, stats);
+                }
             }
         } else {
             ok = walk_resource_fields(
@@ -422,4 +447,20 @@ int gbs_project_script_walk(const GbsProject *project,
         if (stats->truncated) return 1;
     }
     return 1;
+}
+
+int gbs_project_script_walk(const GbsProject *project,
+                            GbsProjectScriptEventVisitor visitor,
+                            void *context,
+                            GbsProjectScriptWalkStats *stats) {
+    return project_script_walk_internal(project, visitor, context, stats, 0);
+}
+
+int gbs_project_script_walk_asset_order(
+    const GbsProject *project,
+    GbsProjectScriptEventVisitor visitor,
+    void *context,
+    GbsProjectScriptWalkStats *stats
+) {
+    return project_script_walk_internal(project, visitor, context, stats, 1);
 }
