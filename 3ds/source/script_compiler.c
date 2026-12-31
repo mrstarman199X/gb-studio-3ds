@@ -1,0 +1,622 @@
+#include "native_compiler.h"
+#include "project_model.h"
+#include "script_model.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define SC_PATH_CAP 1024
+#define SC_TEXT_CAP 128
+#define SC_BODY_LIMIT (256u * 1024u)
+
+typedef struct {
+    char *data;
+    size_t length;
+    size_t capacity;
+} ScBuffer;
+
+typedef struct {
+    char build_root[SC_PATH_CAP];
+    char current_key[SC_PATH_CAP];
+    char current_symbol[SC_TEXT_CAP];
+    ScBuffer body;
+    int current_open;
+    int current_lock;
+    int has_wait_local;
+    int has_wait_call;
+    int has_fade_dependency;
+    size_t compiled_count;
+    char error[512];
+} ScContext;
+
+static void set_error(char *out, size_t cap, const char *message) {
+    if (out && cap) snprintf(out, cap, "%s", message ? message : "GBVM script compiler error");
+}
+
+static int safe_symbol(const char *value) {
+    if (!value || !value[0] ||
+        !(isalpha((unsigned char)value[0]) || value[0] == '_')) return 0;
+    for (size_t i = 1; value[i]; i++) {
+        if (!(isalnum((unsigned char)value[i]) || value[i] == '_')) return 0;
+    }
+    return 1;
+}
+
+static int append_pointer(char *out, size_t cap,
+                          const char *base, const char *segment) {
+    size_t used = strlen(base);
+    if (used + 1 >= cap) return 0;
+    memcpy(out, base, used);
+    out[used++] = '/';
+    for (size_t i = 0; segment[i]; i++) {
+        if (segment[i] == '~' || segment[i] == '/') {
+            if (used + 2 >= cap) return 0;
+            out[used++] = '~';
+            out[used++] = segment[i] == '~' ? '0' : '1';
+        } else {
+            if (used + 1 >= cap) return 0;
+            out[used++] = segment[i];
+        }
+    }
+    out[used] = '\0';
+    return 1;
+}
+
+static int buffer_append(ScBuffer *buffer, const char *format, ...) {
+    if (!buffer || !format) return 0;
+    va_list args;
+    va_start(args, format);
+    va_list copy;
+    va_copy(copy, args);
+    int needed = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    if (needed < 0) {
+        va_end(args);
+        return 0;
+    }
+    size_t required = buffer->length + (size_t)needed + 1u;
+    if (required > SC_BODY_LIMIT) {
+        va_end(args);
+        return 0;
+    }
+    if (required > buffer->capacity) {
+        size_t next = buffer->capacity ? buffer->capacity : 512u;
+        while (next < required) {
+            if (next > SC_BODY_LIMIT / 2u) {
+                next = SC_BODY_LIMIT;
+                break;
+            }
+            next *= 2u;
+        }
+        char *grown = (char *)realloc(buffer->data, next);
+        if (!grown) {
+            va_end(args);
+            return 0;
+        }
+        buffer->data = grown;
+        buffer->capacity = next;
+    }
+    (void)vsnprintf(buffer->data + buffer->length,
+                    buffer->capacity - buffer->length, format, args);
+    va_end(args);
+    buffer->length += (size_t)needed;
+    return 1;
+}
+
+static int mkdir_tree(const char *path) {
+    char copy[SC_PATH_CAP];
+    size_t length = strlen(path);
+    if (!length || length >= sizeof(copy)) return 0;
+    memcpy(copy, path, length + 1);
+    for (size_t i = 1; i < length; i++) {
+        if (copy[i] == '/') {
+            copy[i] = '\0';
+            if (mkdir(copy, 0777) != 0 && errno != EEXIST) return 0;
+            copy[i] = '/';
+        }
+    }
+    if (mkdir(copy, 0777) != 0 && errno != EEXIST) return 0;
+    return 1;
+}
+
+static int path_join(char *out, size_t cap, const char *a, const char *b) {
+    int n = snprintf(out, cap, "%s%s%s", a, (a[0] && a[strlen(a)-1] == '/') ? "" : "/", b);
+    return n >= 0 && (size_t)n < cap;
+}
+
+static int output_script(ScContext *ctx) {
+    if (!ctx->current_open) return 1;
+    char source_dir[SC_PATH_CAP], include_dir[SC_PATH_CAP];
+    char source_path[SC_PATH_CAP], source_tmp[SC_PATH_CAP];
+    char header_path[SC_PATH_CAP], header_tmp[SC_PATH_CAP];
+    if (!path_join(source_dir, sizeof(source_dir), ctx->build_root, "src/data") ||
+        !path_join(include_dir, sizeof(include_dir), ctx->build_root, "include/data") ||
+        !mkdir_tree(source_dir) || !mkdir_tree(include_dir)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated GBVM script folders");
+        return 0;
+    }
+
+    char filename[SC_TEXT_CAP + 8];
+    snprintf(filename, sizeof(filename), "%s.s", ctx->current_symbol);
+    if (!path_join(source_path, sizeof(source_path), source_dir, filename)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Generated GBVM source path is too long");
+        return 0;
+    }
+    snprintf(filename, sizeof(filename), "%s.s.tmp", ctx->current_symbol);
+    if (!path_join(source_tmp, sizeof(source_tmp), source_dir, filename)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Generated GBVM temporary source path is too long");
+        return 0;
+    }
+    snprintf(filename, sizeof(filename), "%s.h", ctx->current_symbol);
+    if (!path_join(header_path, sizeof(header_path), include_dir, filename)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Generated GBVM header path is too long");
+        return 0;
+    }
+    snprintf(filename, sizeof(filename), "%s.h.tmp", ctx->current_symbol);
+    if (!path_join(header_tmp, sizeof(header_tmp), include_dir, filename)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Generated GBVM temporary header path is too long");
+        return 0;
+    }
+
+    FILE *source = fopen(source_tmp, "wb");
+    if (!source) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated GBVM script source");
+        return 0;
+    }
+
+    int ok = fprintf(source,
+        ".module %s\n\n"
+        ".include \"vm.i\"\n"
+        ".include \"data/game_globals.i\"\n\n"
+        "%s"
+        ".area _CODE_255\n"
+        "___bank_%s = 255\n"
+        ".globl ___bank_%s\n\n"
+        "_%s::\n",
+        ctx->current_symbol,
+        ctx->has_wait_call ? ".globl b_wait_frames, _wait_frames\n" : "",
+        ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) >= 0;
+    if (ok && ctx->has_fade_dependency &&
+        fputs(".globl _fade_frames_per_step\n", source) < 0) ok = 0;
+
+    /* Place the fade dependency before the area and bank labels. */
+    if (ok && ctx->has_fade_dependency) {
+        /* The previous block emitted the label already; keep this symbol global too. */
+        if (fputs("", source) < 0) ok = 0;
+    }
+
+    if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
+    if (ok && ctx->has_wait_local &&
+        fputs("        VM_RESERVE 1\n", source) < 0) ok = 0;
+    if (ok && ctx->body.length &&
+        fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
+    if (ok && fputs("        VM_STOP\n", source) < 0) ok = 0;
+    if (fclose(source) != 0) ok = 0;
+    if (!ok) {
+        remove(source_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not write generated GBVM script source");
+        return 0;
+    }
+
+    char guard[SC_TEXT_CAP * 2];
+    size_t symbol_length = strlen(ctx->current_symbol);
+    if (symbol_length + 3u >= sizeof(guard)) {
+        remove(source_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "GBVM script symbol is too long");
+        return 0;
+    }
+    for (size_t i = 0; i < symbol_length; i++)
+        guard[i] = (char)toupper((unsigned char)ctx->current_symbol[i]);
+    guard[symbol_length] = '\0';
+    strcat(guard, "_H");
+
+    FILE *header = fopen(header_tmp, "wb");
+    if (!header) {
+        remove(source_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated GBVM script header");
+        return 0;
+    }
+    if (fprintf(header,
+        "#ifndef %s\n#define %s\n\n"
+        "// Script %s\n\n"
+        "#include \"gbs_types.h\"\n\n"
+        "BANKREF_EXTERN(%s)\n"
+        "extern const unsigned char %s[];\n\n"
+        "#endif\n",
+        guard, guard, ctx->current_symbol,
+        ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
+    if (fclose(header) != 0) ok = 0;
+    if (!ok || rename(source_tmp, source_path) != 0 ||
+        rename(header_tmp, header_path) != 0) {
+        remove(source_tmp);
+        remove(header_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not install generated GBVM script files");
+        return 0;
+    }
+
+    ctx->compiled_count++;
+    free(ctx->body.data);
+    memset(&ctx->body, 0, sizeof(ctx->body));
+    ctx->current_key[0] = '\0';
+    ctx->current_symbol[0] = '\0';
+    ctx->current_open = 0;
+    ctx->current_lock = 0;
+    ctx->has_wait_local = 0;
+    ctx->has_wait_call = 0;
+    ctx->has_fade_dependency = 0;
+    return 1;
+}
+
+static int owner_base_pointer(const GbsScriptSource *source,
+                              char *out, size_t cap) {
+    size_t n = strlen(source->pointer);
+    if (!n || n >= cap) return 0;
+    memcpy(out, source->pointer, n + 1);
+    char *slash = strrchr(out, '/');
+    if (!slash) return 0;
+    *slash = '\0';
+    return 1;
+}
+
+static int read_owner_string(const GbsScriptEvent *event,
+                             const char *base, const char *key,
+                             char *out, size_t cap) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    if (!append_pointer(pointer, sizeof(pointer), base, key)) return 0;
+    return gbs_json_document_read_string(event->document, pointer, out, cap);
+}
+
+static int make_script_symbol(const GbsScriptSource *source,
+                              const GbsScriptEvent *event,
+                              char *symbol, size_t cap, int *lock_script,
+                              int *skip_script, char *error, size_t error_cap) {
+    char base[GBS_SCRIPT_MAX_PATH];
+    if (!owner_base_pointer(source, base, sizeof(base))) {
+        set_error(error, error_cap, "Could not determine GB Studio script owner path");
+        return 0;
+    }
+
+    char owner_symbol[SC_TEXT_CAP] = "";
+    if (!read_owner_string(event, base, "symbol", owner_symbol, sizeof(owner_symbol)) ||
+        !safe_symbol(owner_symbol)) {
+        set_error(error, error_cap, "Script owner has a missing or unsafe GB Studio symbol");
+        return 0;
+    }
+
+    *lock_script = 0;
+    *skip_script = 0;
+    const char *suffix = NULL;
+
+    if (strcmp(source->owner_type, "scene") == 0) {
+        if (strcmp(source->script_key, "script") != 0) {
+            snprintf(error, error_cap,
+                     "Scene hit scripts require the unported INTERNAL_IF_PARAM branch compiler");
+            return 0;
+        }
+        suffix = "init";
+        *lock_script = 1;
+    } else if (strcmp(source->owner_type, "actor") == 0) {
+        if (strcmp(source->script_key, "startScript") == 0) {
+            snprintf(error, error_cap,
+                     "Actor start scripts must be merged into scene initialization");
+            return 0;
+        }
+        if (strcmp(source->script_key, "updateScript") == 0) {
+            snprintf(error, error_cap,
+                     "Actor update scripts require the unported loop and VM scheduling compiler");
+            return 0;
+        }
+        if (strcmp(source->script_key, "script") == 0) {
+            char group[32] = "";
+            (void)read_owner_string(event, base, "collisionGroup", group, sizeof(group));
+            if (group[0]) {
+                snprintf(error, error_cap,
+                         "Actor collision scripts require the unported INTERNAL_IF_PARAM branch compiler");
+                return 0;
+            }
+            suffix = "interact";
+            *lock_script = 1;
+        } else if (strncmp(source->script_key, "hit", 3) == 0) {
+            char group[32] = "";
+            (void)read_owner_string(event, base, "collisionGroup", group, sizeof(group));
+            if (!group[0]) {
+                *skip_script = 1; /* Desktop compileData does not compile these hit scripts without a collision group. */
+                return 1;
+            }
+            snprintf(error, error_cap,
+                     "Actor hit scripts require the unported INTERNAL_IF_PARAM branch compiler");
+            return 0;
+        } else {
+            snprintf(error, error_cap, "Unsupported actor script type");
+            return 0;
+        }
+    } else if (strcmp(source->owner_type, "trigger") == 0) {
+        if (strcmp(source->script_key, "script") != 0 &&
+            strcmp(source->script_key, "leaveScript") != 0) {
+            snprintf(error, error_cap, "Unsupported trigger script type");
+            return 0;
+        }
+        char enter_pointer[GBS_SCRIPT_MAX_PATH];
+        char leave_pointer[GBS_SCRIPT_MAX_PATH];
+        size_t enter_count = 0, leave_count = 0;
+        if (!append_pointer(enter_pointer, sizeof(enter_pointer), base, "script") ||
+            !append_pointer(leave_pointer, sizeof(leave_pointer), base, "leaveScript")) {
+            set_error(error, error_cap, "Trigger script paths are too long");
+            return 0;
+        }
+        int has_enter = gbs_json_document_array_length(event->document, enter_pointer, &enter_count);
+        int has_leave = gbs_json_document_array_length(event->document, leave_pointer, &leave_count);
+        if (has_enter && has_leave && enter_count && leave_count) {
+            snprintf(error, error_cap,
+                     "Trigger enter and leave scripts require the unported INTERNAL_IF_PARAM branch compiler");
+            return 0;
+        }
+        suffix = "interact";
+        *lock_script = 1;
+    } else if (strcmp(source->owner_type, "customEvent") == 0 ||
+               strcmp(source->owner_type, "actorPrefab") == 0 ||
+               strcmp(source->owner_type, "triggerPrefab") == 0) {
+        *skip_script = 1;
+        return 1;
+    } else {
+        snprintf(error, error_cap, "Unsupported script owner type");
+        return 0;
+    }
+
+    int n = snprintf(symbol, cap, "%s_%s", owner_symbol, suffix);
+    if (n < 0 || (size_t)n >= cap || !safe_symbol(symbol)) {
+        set_error(error, error_cap, "Generated GBVM script symbol is invalid or too long");
+        return 0;
+    }
+    return 1;
+}
+
+static int args_pointer(char *out, size_t cap,
+                        const GbsScriptEvent *event, const char *key) {
+    char args[GBS_SCRIPT_MAX_PATH];
+    if (!append_pointer(args, sizeof(args), event->path, "args"))
+        return 0;
+    return append_pointer(out, cap, args, key);
+}
+
+static int read_script_number(const GbsJsonDocument *doc, const char *pointer,
+                              double fallback, double *out) {
+    GbsJsonValueType type = gbs_json_document_value_type(doc, pointer);
+    if (type == GBS_JSON_NUMBER) return gbs_json_document_read_number(doc, pointer, out);
+    if (type != GBS_JSON_OBJECT) {
+        *out = fallback;
+        return 1;
+    }
+    char type_path[GBS_SCRIPT_MAX_PATH], value_path[GBS_SCRIPT_MAX_PATH];
+    char value_type[32] = "";
+    if (!append_pointer(type_path, sizeof(type_path), pointer, "type") ||
+        !gbs_json_document_read_string(doc, type_path, value_type, sizeof(value_type)) ||
+        !append_pointer(value_path, sizeof(value_path), pointer, "value"))
+        return 0;
+    if (strcmp(value_type, "number") == 0)
+        return gbs_json_document_read_number(doc, value_path, out);
+    if (strcmp(value_type, "true") == 0) {
+        *out = 1.0;
+        return 1;
+    }
+    if (strcmp(value_type, "false") == 0) {
+        *out = 0.0;
+        return 1;
+    }
+    return 0;
+}
+
+static int read_fade_speed(const GbsScriptEvent *event, int *speed) {
+    char pointer[GBS_SCRIPT_MAX_PATH], text[32] = "";
+    int integer = 2;
+    if (!args_pointer(pointer, sizeof(pointer), event, "speed")) return 0;
+    if (gbs_json_document_read_integer(event->document, pointer, &integer)) {
+        *speed = integer;
+        return 1;
+    }
+    if (gbs_json_document_read_string(event->document, pointer, text, sizeof(text))) {
+        char *end = NULL;
+        long parsed = strtol(text, &end, 10);
+        if (end && !*end && parsed >= 0 && parsed <= 6) {
+            *speed = (int)parsed;
+            return 1;
+        }
+    }
+    *speed = 2;
+    return 1;
+}
+
+static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
+    if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
+        strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
+
+    if (event->depth != 0 || event->branch[0]) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Nested GB Studio script branches require the unported conditional/loop compiler");
+        return 0;
+    }
+
+    if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
+        char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
+        if (!args_pointer(pointer, sizeof(pointer), event, "mode") ||
+            !gbs_json_document_read_string(event->document, pointer, mode, sizeof(mode))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Internal sprite mode event is malformed");
+            return 0;
+        }
+        if (strcmp(mode, "8x8") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_8X8\n")) return 0;
+        } else if (strcmp(mode, "8x16") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_8X16\n")) return 0;
+        } else {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported sprite mode in scene init");
+            return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_WAIT") == 0) {
+        char units_pointer[GBS_SCRIPT_MAX_PATH], value_pointer[GBS_SCRIPT_MAX_PATH];
+        char units[16] = "time";
+        double value = 0.5;
+        if (!args_pointer(units_pointer, sizeof(units_pointer), event, "units")) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_WAIT units path is too long");
+            return 0;
+        }
+        (void)gbs_json_document_read_string(event->document, units_pointer, units, sizeof(units));
+        const char *key = strcmp(units, "frames") == 0 ? "frames" : "time";
+        if (strcmp(units, "frames") != 0 && strcmp(units, "time") != 0) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_WAIT has an unknown time unit");
+            return 0;
+        }
+        if (!args_pointer(value_pointer, sizeof(value_pointer), event, key) ||
+            !read_script_number(event->document, value_pointer,
+                                strcmp(units, "frames") == 0 ? 1.0 : 0.5, &value) ||
+            value < 0.0 || value > (strcmp(units, "frames") == 0 ? 3600.0 : 60.0)) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "EVENT_WAIT currently supports literal numeric durations only");
+            return 0;
+        }
+        long frames = strcmp(units, "time") == 0
+            ? (long)ceil(value * 60.0) : (long)floor(value + 0.5);
+        if (frames < 5) {
+            for (long i = 0; i < frames; i++) {
+                if (!buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+            }
+        } else {
+            ctx->has_wait_local = 1;
+            ctx->has_wait_call = 1;
+            if (!buffer_append(&ctx->body,
+                "        VM_SET_CONST .LOCAL_TMP0_WAIT_ARGS, %ld\n"
+                "        VM_INVOKE b_wait_frames, _wait_frames, 0, .LOCAL_TMP0_WAIT_ARGS\n",
+                frames)) return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_FADE_IN") == 0 ||
+        strcmp(event->command, "EVENT_FADE_OUT") == 0) {
+        static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
+        int speed = 2;
+        if (!read_fade_speed(event, &speed)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not read fade speed");
+            return 0;
+        }
+        if (speed < 0 || speed > 6) speed = 2;
+        ctx->has_fade_dependency = 1;
+        if (strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+            !buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            "        VM_SET_CONST_INT8 _fade_frames_per_step, 0x%02X\n"
+            "        %s 1\n",
+            fade_speeds[speed],
+            strcmp(event->command, "EVENT_FADE_IN") == 0 ? "VM_FADE_IN" : "VM_FADE_OUT"))
+            return 0;
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_MUSIC_STOP") == 0) {
+        return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
+    }
+
+    snprintf(ctx->error, sizeof(ctx->error),
+             "Unsupported event %s: its GB Studio event handler has not been ported",
+             event->command);
+    return 0;
+}
+
+static int script_event_bridge(const GbsScriptSource *source,
+                               const GbsScriptEvent *event,
+                               void *context) {
+    ScContext *ctx = (ScContext *)context;
+    char source_key[SC_PATH_CAP];
+    int key_length = snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
+                              source->resource_path, source->pointer,
+                              source->owner_type, source->script_key);
+    if (key_length < 0 || (size_t)key_length >= sizeof(source_key)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Script source key is too long");
+        return 0;
+    }
+
+    if (!ctx->current_open || strcmp(ctx->current_key, source_key) != 0) {
+        if (!output_script(ctx)) return 0;
+        char symbol[SC_TEXT_CAP] = "";
+        int lock_script = 0, skip_script = 0;
+        if (!make_script_symbol(source, event, symbol, sizeof(symbol),
+                                &lock_script, &skip_script,
+                                ctx->error, sizeof(ctx->error))) return 0;
+        if (skip_script) return 1;
+        snprintf(ctx->current_key, sizeof(ctx->current_key), "%s", source_key);
+        snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s", symbol);
+        ctx->current_open = 1;
+        ctx->current_lock = lock_script;
+        ctx->has_wait_local = 0;
+        ctx->has_wait_call = 0;
+        ctx->has_fade_dependency = 0;
+    }
+
+    if (!compile_event(ctx, event)) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Could not compile event %s", event->command);
+        return 0;
+    }
+    return 1;
+}
+
+int gbs_compile_project_scripts(const char *project_root,
+                                const char *build_root,
+                                GbsNativeCompileReport *report,
+                                char *error, size_t error_capacity) {
+    if (!project_root || !project_root[0] || !build_root || !build_root[0] || !report) {
+        set_error(error, error_capacity, "Missing project or generated build path");
+        return 0;
+    }
+    report->scripts_total = report->scripts_compiled = report->scripts_failed = 0;
+    if (error && error_capacity) error[0] = '\0';
+
+    GbsProject *project = (GbsProject *)malloc(sizeof(*project));
+    if (!project) {
+        set_error(error, error_capacity, "Not enough memory for project script compilation");
+        return 0;
+    }
+    if (!gbs_project_open(project_root, project) || project->truncated) {
+        free(project);
+        set_error(error, error_capacity, "Could not open the complete GB Studio project resource index");
+        return 0;
+    }
+
+    ScContext context;
+    memset(&context, 0, sizeof(context));
+    int root_len = snprintf(context.build_root, sizeof(context.build_root), "%s", build_root);
+    if (root_len < 0 || (size_t)root_len >= sizeof(context.build_root)) {
+        free(project);
+        set_error(error, error_capacity, "Generated build root is too long");
+        return 0;
+    }
+
+    GbsProjectScriptWalkStats stats;
+    int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
+    int output_ok = walk_ok && output_script(&context);
+    report->scripts_total = stats.script_count;
+    report->scripts_compiled = context.compiled_count;
+    if (!walk_ok || !output_ok || stats.truncated || stats.invalid_event_count ||
+        stats.malformed_field_count || stats.unresolved_custom_event_count) {
+        report->scripts_failed = 1;
+        set_error(error, error_capacity,
+                  context.error[0] ? context.error :
+                  "Project scripts are malformed, truncated, or contain unresolved custom events");
+        free(context.body.data);
+        free(project);
+        return 0;
+    }
+
+    free(context.body.data);
+    free(project);
+    set_error(error, error_capacity, "");
+    return 1;
+}
