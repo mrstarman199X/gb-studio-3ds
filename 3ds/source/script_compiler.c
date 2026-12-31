@@ -26,6 +26,7 @@ typedef struct {
     char id[GBS_MODEL_TEXT_CAP];
     char symbol[SC_TEXT_CAP];
     size_t offset;
+    size_t length;
     int is_array;
     int used;
 } ScVariable;
@@ -211,9 +212,14 @@ static int load_project_variables(const GbsProject *project, ScContext *ctx) {
     }
 
     size_t variables = 0, constants = 0;
-    if (!gbs_json_document_array_length(&document, "/variables", &variables) ||
-        !gbs_json_document_array_length(&document, "/constants", &constants) ||
-        variables > 1024 || constants > 1024) {
+    if (!gbs_json_document_array_length(&document, "/variables", &variables)) {
+        gbs_json_document_close(&document);
+        snprintf(ctx->error, sizeof(ctx->error), "Variables resource is missing its variables array");
+        return 0;
+    }
+    if (!gbs_json_document_array_length(&document, "/constants", &constants))
+        constants = 0;
+    if (variables > 1024 || constants > 1024) {
         gbs_json_document_close(&document);
         snprintf(ctx->error, sizeof(ctx->error), "Project variable or constant table exceeds the native limit");
         return 0;
@@ -235,15 +241,32 @@ static int load_project_variables(const GbsProject *project, ScContext *ctx) {
         if (!append_index(base, sizeof(base), "/variables", i) ||
             !read_field_string(&document, base, "id", ctx->variables[i].id,
                                sizeof(ctx->variables[i].id)) ||
-            !read_field_string(&document, base, "symbol", raw_symbol, sizeof(raw_symbol)) ||
-            !read_field_string(&document, base, "type", type, sizeof(type))) {
+            !read_field_string(&document, base, "symbol", raw_symbol, sizeof(raw_symbol))) {
             gbs_json_document_close(&document);
             snprintf(ctx->error, sizeof(ctx->error), "Project variable metadata is incomplete");
             return 0;
         }
+        /* Standard GB Studio variable entries contain id/name/symbol; type is optional. */
+        char type_path[GBS_SCRIPT_MAX_PATH];
+        if (append_pointer(type_path, sizeof(type_path), base, "type"))
+            (void)gbs_json_document_read_string(&document, type_path, type, sizeof(type));
+        int length = 1;
+        char length_path[GBS_SCRIPT_MAX_PATH];
+        if (append_pointer(length_path, sizeof(length_path), base, "length")) {
+            int parsed_length = 0;
+            if (gbs_json_document_read_integer(&document, length_path, &parsed_length))
+                length = parsed_length;
+        }
+        if (length < 1 || length > 256) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Project variable has an invalid array length");
+            return 0;
+        }
         to_asm_symbol(raw_symbol, ctx->variables[i].symbol,
                       sizeof(ctx->variables[i].symbol));
-        ctx->variables[i].is_array = strcmp(type, "array") == 0;
+        ctx->variables[i].is_array =
+            strcmp(type, "array") == 0 || length > 1;
+        ctx->variables[i].length = (size_t)length;
         ctx->variables[i].offset = (size_t)-1;
         ctx->variable_count++;
     }
@@ -358,13 +381,15 @@ static int resolve_variable(ScContext *ctx, const char *raw_id,
         return 0;
     }
     if (!variable->used) {
-        if (ctx->next_variable_offset >= 256u) {
+        size_t allocation = variable->length ? variable->length : 1u;
+        if (allocation > 256u || ctx->next_variable_offset > 256u - allocation) {
             snprintf(ctx->error, sizeof(ctx->error),
                      "Referenced project variables exceed the 256-byte GBVM global variable area");
             return 0;
         }
         variable->used = 1;
-        variable->offset = ctx->next_variable_offset++;
+        variable->offset = ctx->next_variable_offset;
+        ctx->next_variable_offset += allocation;
     }
     if (strlen(variable->symbol) >= symbol_capacity) {
         snprintf(ctx->error, sizeof(ctx->error), "Variable symbol buffer is too small");
