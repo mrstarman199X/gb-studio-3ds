@@ -78,6 +78,8 @@ int gbs_json_document_read_string(const GbsJsonDocument *document,
                                   const char *pointer, char *out, size_t capacity);
 int gbs_json_document_read_integer(const GbsJsonDocument *document,
                                    const char *pointer, int *out);
+int gbs_json_document_read_number(const GbsJsonDocument *document,
+                                  const char *pointer, double *out);
 int gbs_json_document_read_boolean(const GbsJsonDocument *document,
                                    const char *pointer, int *out);
 int gbs_json_document_array_length(const GbsJsonDocument *document,

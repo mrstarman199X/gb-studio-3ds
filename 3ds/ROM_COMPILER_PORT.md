@@ -61,6 +61,10 @@ This pass currently compiles all indexed sprite resources in deterministic symbo
 
 The resource converters can now be run through `gbs_compile_project_native_assets`. It checks the project index once up front, then runs background/tileset, scene tilemap/collision, palette, WAV sound, font, avatar, emote, and sprite passes in dependency-aware order while preserving per-pass report counters. It rejects incomplete project indexes and stops on the first unsupported or malformed asset rather than silently generating partial output. The existing background pass is explicitly still monochrome-only, so projects with backgrounds in mixed/CGB mode are rejected until that converter is extended.
 
+## Native linear-event GBVM compiler pass
+
+The native script pass emits original-engine `.s` and header outputs for the linear GB Studio event subset `EVENT_WAIT`, `EVENT_FADE_IN`, `EVENT_FADE_OUT`, and `EVENT_MUSIC_STOP`, plus comment/end markers. It uses original GBVM VM instructions, the engine `wait_frames` banked call, the desktop fade-speed lookup, and the scene/actor/trigger symbol suffixes used by GB Studio. Literal wait durations are converted from seconds to 60 Hz frames or kept in frames. Nested branches, loops, custom-event calls, actor start/hit/update scripts, scene hit branches, and trigger enter/leave combinations are rejected rather than flattened or omitted. This is an initial executable script-generation slice, not full event compatibility.
+
 ## Required compiler milestones
 
 1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The native JSON/resource model includes bounded nested JSON Pointer access, cached document traversal, recursive script-event walking, and schema-preserving field writers. The native PNG compiler emits monochrome background data, raw-order GBVM tileset_t resources, and flattened monochrome scene tilemap backgrounds. CGB scene attributes, palette extraction, autotile resolution, full cross-reference validation, and the rest of compileData remain outstanding.

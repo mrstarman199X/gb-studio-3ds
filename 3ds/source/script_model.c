@@ -53,6 +53,7 @@ static int walk_array(const GbsJsonDocument *document, const char *array_path,
 
         GbsScriptEvent event;
         memset(&event, 0, sizeof(event));
+        event.document = document;
         if (!append_index(event.path, sizeof(event.path), array_path, i)) {
             stats->truncated = 1;
             return 1;

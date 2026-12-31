@@ -35,6 +35,9 @@ typedef struct {
     size_t sprites_total;
     size_t sprites_compiled;
     size_t sprites_failed;
+    size_t scripts_total;
+    size_t scripts_compiled;
+    size_t scripts_failed;
 } GbsNativeCompileReport;
 
 int gbs_compile_project_backgrounds(const char *project_root,
@@ -78,6 +81,10 @@ int gbs_compile_project_emotes(const char *project_root,
                                char *error, size_t error_capacity);
 
 int gbs_compile_project_sprites(const char *project_root,
+                                const char *build_root,
+                                GbsNativeCompileReport *report,
+                                char *error, size_t error_capacity);
+int gbs_compile_project_scripts(const char *project_root,
                                 const char *build_root,
                                 GbsNativeCompileReport *report,
                                 char *error, size_t error_capacity);

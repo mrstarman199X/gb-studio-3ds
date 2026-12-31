@@ -22,6 +22,7 @@ typedef struct {
     size_t array_index;
     unsigned depth;
     int commented;
+    const GbsJsonDocument *document; /* Valid only during the visitor callback. */
 } GbsScriptEvent;
 
 typedef int (*GbsScriptEventVisitor)(const GbsScriptEvent *event, void *context);

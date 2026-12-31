@@ -632,6 +632,20 @@ static int token_integer(const char *json, const JsonToken *token, int *out) {
     *out = (int)parsed;
     return 1;
 }
+static int token_number(const char *json, const JsonToken *token, double *out) {
+    if (!json || !token || !out || token->kind != JT_PRIMITIVE) return 0;
+    char number[64];
+    size_t n = token->end - token->start;
+    if (!n || n >= sizeof(number)) return 0;
+    memcpy(number, json + token->start, n);
+    number[n] = '\0';
+    char *end = NULL;
+    double parsed = strtod(number, &end);
+    if (!end || *end || parsed != parsed || parsed < -1000000000.0 ||
+        parsed > 1000000000.0) return 0;
+    *out = parsed;
+    return 1;
+}
 int gbs_json_read_string_path(const char *path, const char *pointer,
                               char *out, size_t capacity) {
     if (!out || !capacity) return 0;
@@ -848,6 +862,14 @@ int gbs_json_document_read_integer(const GbsJsonDocument *document,
     const JsonToken *tokens;
     int value = document_token(document, pointer, &json, &tokens);
     return value >= 0 && token_integer(json, &tokens[value], out);
+}
+int gbs_json_document_read_number(const GbsJsonDocument *document,
+                                  const char *pointer, double *out) {
+    if (!out) return 0;
+    const char *json;
+    const JsonToken *tokens;
+    int value = document_token(document, pointer, &json, &tokens);
+    return value >= 0 && token_number(json, &tokens[value], out);
 }
 int gbs_json_document_read_boolean(const GbsJsonDocument *document,
                                    const char *pointer, int *out) {
