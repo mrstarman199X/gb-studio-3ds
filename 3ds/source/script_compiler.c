@@ -55,6 +55,8 @@ typedef struct {
     int current_scene_auto_fade_speed;
     int current_scene_manual_fade;
     char default_sprite_mode[16];
+    const GbsProject *project;
+    unsigned next_sfx_index;
     size_t compiled_count;
     char error[512];
 } ScContext;
@@ -748,6 +750,283 @@ static int read_script_number(const GbsJsonDocument *doc, const char *pointer,
     return 0;
 }
 
+
+static int write_legacy_sfx(ScContext *ctx, int channel, double frames,
+                            const uint8_t *register_data, size_t register_count,
+                            char *symbol, size_t symbol_capacity) {
+    static const uint8_t channel_masks[5] = {0, 0xF8, 0x79, 0xFA, 0x7B};
+    static const uint8_t channel_stop[5][4] = {
+        {0,0,0,0}, {0x01,0x28,0x00,0xC0}, {0x01,0x29,0x00,0xC0},
+        {0x01,0x2A,0x00,0xC0}, {0x01,0x2B,0x00,0xC0}
+    };
+    if (channel < 1 || channel > 4 || frames < 0.0 || frames > 255.0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Legacy sound parameters are outside GB Studio's range");
+        return 0;
+    }
+
+    int n = snprintf(symbol, symbol_capacity, "%s_legacy_%u",
+                     ctx->current_symbol, ctx->next_sfx_index++);
+    if (n < 0 || (size_t)n >= symbol_capacity || !safe_symbol(symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Generated legacy sound symbol is too long");
+        return 0;
+    }
+
+    char source_dir[SC_PATH_CAP], include_dir[SC_PATH_CAP];
+    char source_path[SC_PATH_CAP], source_tmp[SC_PATH_CAP];
+    char header_path[SC_PATH_CAP], header_tmp[SC_PATH_CAP];
+    char filename[SC_TEXT_CAP + 16];
+    if (!path_join(source_dir, sizeof(source_dir), ctx->build_root, "src/data/sounds") ||
+        !path_join(include_dir, sizeof(include_dir), ctx->build_root, "include/data") ||
+        !mkdir_tree(source_dir) || !mkdir_tree(include_dir)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated legacy sound folders");
+        return 0;
+    }
+    snprintf(filename, sizeof(filename), "%s.c", symbol);
+    if (!path_join(source_path, sizeof(source_path), source_dir, filename)) return 0;
+    snprintf(filename, sizeof(filename), "%s.c.tmp", symbol);
+    if (!path_join(source_tmp, sizeof(source_tmp), source_dir, filename)) return 0;
+    snprintf(filename, sizeof(filename), "%s.h", symbol);
+    if (!path_join(header_path, sizeof(header_path), include_dir, filename)) return 0;
+    snprintf(filename, sizeof(filename), "%s.h.tmp", symbol);
+    if (!path_join(header_tmp, sizeof(header_tmp), include_dir, filename)) return 0;
+
+    FILE *source = fopen(source_tmp, "wb");
+    if (!source) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated legacy sound C file");
+        return 0;
+    }
+    uint8_t mute_mask = (uint8_t)(1u << (unsigned)(channel - 1));
+    int ok = fprintf(source,
+        "#pragma bank 255\n\n"
+        "#include <gbdk/platform.h>\n"
+        "#include <stdint.h>\n\n"
+        "BANKREF(%s)\n"
+        "const uint8_t %s[] = {\n",
+        symbol, symbol) >= 0;
+
+    for (double i = 0.0; ok && i < frames; i += 4.0) {
+        double block_frames = frames - i;
+        if (block_frames > 4.0) block_frames = 4.0;
+        int extra_frames = (int)(block_frames * 4.0 - 1.0);
+        /* Match GB Studio's first-block start marker and subsequent duration bytes. */
+        unsigned duration_byte = ((unsigned)extra_frames << 4) | (i == 0.0 ? 1u : 0u);
+        if (fprintf(source, "    0x%02X%s", duration_byte & 0xFFu,
+                    i == 0.0 ? ", " : ",\n") < 0) ok = 0;
+        if (i == 0.0 && ok) {
+            if (fprintf(source, "0x%02X", channel_masks[channel]) < 0) ok = 0;
+            for (size_t r = 0; ok && r < register_count; r++)
+                if (fprintf(source, ", 0x%02X", register_data[r]) < 0) ok = 0;
+            if (ok && fputc('\n', source) == EOF) ok = 0;
+        }
+    }
+
+    if (ok && fprintf(source,
+        "    0x%02X, 0x%02X, 0x%02X, 0x%02X,\n"
+        "    0x01, 0b00000111\n"
+        "};\n"
+        "void AT(0b%08u) __mute_mask_%s;\n",
+        channel_stop[channel][0], channel_stop[channel][1],
+        channel_stop[channel][2], channel_stop[channel][3],
+        (unsigned)mute_mask, symbol) < 0) ok = 0;
+    if (fclose(source) != 0) ok = 0;
+    if (!ok) {
+        remove(source_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not finish generated legacy sound C file");
+        return 0;
+    }
+
+    char guard[SC_TEXT_CAP * 2];
+    size_t symbol_length = strlen(symbol);
+    if (symbol_length + 3u >= sizeof(guard)) {
+        remove(source_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Legacy sound symbol is too long");
+        return 0;
+    }
+    snprintf(guard, sizeof(guard), "__%s_INCLUDE__", symbol);
+    FILE *header = fopen(header_tmp, "wb");
+    if (!header) {
+        remove(source_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not create generated legacy sound header");
+        return 0;
+    }
+    if (fprintf(header,
+        "#ifndef %s\n#define %s\n\n"
+        "#include <gbdk/platform.h>\n"
+        "#include <stdint.h>\n\n"
+        "#define MUTE_MASK_%s 0x%02X\n"
+        "BANKREF_EXTERN(%s)\n"
+        "extern const uint8_t %s[];\n"
+        "extern void __mute_mask_%s;\n\n"
+        "#endif\n",
+        guard, guard, symbol, (unsigned)mute_mask,
+        symbol, symbol, symbol) < 0) ok = 0;
+    if (fclose(header) != 0) ok = 0;
+    if (!ok || rename(source_tmp, source_path) != 0 ||
+        rename(header_tmp, header_path) != 0) {
+        remove(source_tmp);
+        remove(header_tmp);
+        snprintf(ctx->error, sizeof(ctx->error), "Could not install generated legacy sound files");
+        return 0;
+    }
+    return 1;
+}
+
+static const char *sound_priority_symbol(const char *priority) {
+    if (strcmp(priority, "low") == 0) return ".SFX_PRIORITY_MINIMAL";
+    if (strcmp(priority, "high") == 0) return ".SFX_PRIORITY_HIGH";
+    if (strcmp(priority, "medium") == 0 || !priority[0])
+        return ".SFX_PRIORITY_NORMAL";
+    return NULL;
+}
+
+static int append_wait_frames(ScContext *ctx, long frames) {
+    if (frames < 5) {
+        for (long i = 0; i < frames; i++) {
+            if (!buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+        }
+        return 1;
+    }
+    ctx->has_wait_local = 1;
+    ctx->has_wait_call = 1;
+    return buffer_append(&ctx->body,
+        "        VM_SET_CONST .LOCAL_TMP0_WAIT_ARGS, %ld\n"
+        "        VM_INVOKE b_wait_frames, _wait_frames, 0, .LOCAL_TMP0_WAIT_ARGS\n",
+        frames);
+}
+
+static int compile_sound_play_effect(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    char type[GBS_MODEL_TEXT_CAP] = "";
+    char priority[24] = "medium";
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    double duration = 0.5;
+
+    if (!append_pointer(pointer, sizeof(pointer), event->path, "args") ||
+        !append_pointer(pointer, sizeof(pointer), pointer, "type")) {
+        snprintf(ctx->error, sizeof(ctx->error), "Sound event argument path is too long");
+        return 0;
+    }
+    (void)gbs_json_document_read_string(event->document, pointer, type, sizeof(type));
+
+    if (!args_pointer(pointer, sizeof(pointer), event, "priority")) return 0;
+    (void)gbs_json_document_read_string(event->document, pointer, priority, sizeof(priority));
+    const char *priority_symbol = sound_priority_symbol(priority);
+    if (!priority_symbol) {
+        snprintf(ctx->error, sizeof(ctx->error), "Sound priority must be low, medium, or high");
+        return 0;
+    }
+
+    int should_wait = 0;
+    if (args_pointer(pointer, sizeof(pointer), event, "wait"))
+        (void)gbs_json_document_read_boolean(event->document, pointer, &should_wait);
+
+    if (strcmp(type, "beep") == 0 || !type[0] ||
+        strcmp(type, "tone") == 0 || strcmp(type, "crash") == 0) {
+        if (!args_pointer(pointer, sizeof(pointer), event, "duration") ||
+            !read_script_number(event->document, pointer, 0.5, &duration) ||
+            duration < 0.0 || duration > 4.25) {
+            snprintf(ctx->error, sizeof(ctx->error), "Built-in sound duration must be between 0 and 4.25 seconds");
+            return 0;
+        }
+        double frames = duration * 60.0;
+        uint8_t registers[5];
+        size_t register_count = 0;
+        int channel = 4;
+
+        if (strcmp(type, "tone") == 0) {
+            double frequency = 200.0;
+            if (args_pointer(pointer, sizeof(pointer), event, "frequency"))
+                (void)read_script_number(event->document, pointer, 200.0, &frequency);
+            long period = frequency <= 0.0 ? 0L :
+                (long)(2048.0 - (131072.0 / frequency) + 0.5);
+            if (period >= 2048) period = 2047;
+            if (period < 0) period = 0;
+            channel = 1;
+            registers[0] = 0x00;
+            registers[1] = 0x01;
+            registers[2] = 0xF0;
+            registers[3] = (uint8_t)(period & 0xFF);
+            registers[4] = (uint8_t)(0x80u | ((unsigned long)period & 0x0700u) >> 8);
+            register_count = 5;
+        } else if (strcmp(type, "crash") == 0) {
+            registers[0] = 0x01;
+            registers[1] = 0xF2;
+            registers[2] = 0x13;
+            registers[3] = 0x80;
+            register_count = 4;
+        } else {
+            double pitch = 4.0;
+            if (args_pointer(pointer, sizeof(pointer), event, "pitch"))
+                (void)read_script_number(event->document, pointer, 4.0, &pitch);
+            long pitch_value = 9L - (long)pitch - 1L;
+            if (pitch_value < 0) pitch_value = 0;
+            if (pitch_value > 7) pitch_value = 7;
+            registers[0] = 0x01;
+            registers[1] = 0xF2;
+            registers[2] = (uint8_t)(0x28u | (unsigned)pitch_value);
+            registers[3] = 0xC0;
+            register_count = 4;
+        }
+
+        char symbol[SC_TEXT_CAP] = "";
+        if (!write_legacy_sfx(ctx, channel, frames, registers, register_count,
+                              symbol, sizeof(symbol))) return 0;
+        if (!buffer_append(&ctx->body,
+            "        VM_SFX_PLAY ___bank_%s, _%s, ___mute_mask_%s, %s\n",
+            symbol, symbol, symbol, priority_symbol)) return 0;
+
+        if (should_wait) {
+            long wait_frames = (long)floor(frames + 0.5);
+            if (!append_wait_frames(ctx, wait_frames)) return 0;
+        }
+        return 1;
+    }
+
+    const GbsResource *sound = ctx->project
+        ? gbs_project_find_id(ctx->project, type) : NULL;
+    if (!sound || strcmp(sound->type, "sound") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Sound event references an unknown sound resource id");
+        return 0;
+    }
+
+    GbsJsonDocument document;
+    if (!gbs_json_document_open(&document, sound->path)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not open referenced sound resource");
+        return 0;
+    }
+    char symbol[SC_TEXT_CAP] = "";
+    char sound_type[24] = "";
+    int effect = 0, num_effects = 0;
+    int valid = gbs_json_document_read_string(&document, "/symbol", symbol, sizeof(symbol)) &&
+                gbs_json_document_read_string(&document, "/type", sound_type, sizeof(sound_type)) &&
+                safe_symbol(symbol);
+    if (!valid) {
+        gbs_json_document_close(&document);
+        snprintf(ctx->error, sizeof(ctx->error), "Referenced sound has an invalid symbol or type");
+        return 0;
+    }
+    if (strcmp(sound_type, "wav") != 0) {
+        gbs_json_document_close(&document);
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Referenced sound type '%s' needs the unported VGM/FXHammer compiler",
+                 sound_type);
+        return 0;
+    }
+    (void)gbs_json_document_read_integer(&document, "/numEffects", &num_effects);
+    gbs_json_document_close(&document);
+    (void)args_pointer(pointer, sizeof(pointer), event, "effect");
+    if (pointer[0]) (void)gbs_json_document_read_integer(event->document, pointer, &effect);
+    if (effect < 0) effect = 0;
+    if (num_effects > 0 && effect >= num_effects) effect = num_effects - 1;
+
+    if (!buffer_append(&ctx->body,
+        "        VM_SFX_PLAY ___bank_%s, _%s, ___mute_mask_%s, %s\n",
+        symbol, symbol, symbol, priority_symbol)) return 0;
+    /* Desktop event compilation deliberately does not wait for referenced sound assets. */
+    return 1;
+}
+
 static int read_fade_speed(const GbsScriptEvent *event, int *speed) {
     char pointer[GBS_SCRIPT_MAX_PATH], text[32] = "";
     int integer = 2;
@@ -959,6 +1238,9 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
     }
 
+    if (strcmp(event->command, "EVENT_SOUND_PLAY_EFFECT") == 0)
+        return compile_sound_play_effect(ctx, event);
+
     if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
         strcmp(event->command, "EVENT_DEC_VALUE") == 0) {
         char id[GBS_MODEL_TEXT_CAP] = "";
@@ -1107,6 +1389,7 @@ static int script_event_bridge(const GbsScriptSource *source,
         snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s", symbol);
         ctx->current_open = 1;
         ctx->current_lock = lock_script;
+        ctx->next_sfx_index = 0;
         ctx->has_wait_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
@@ -1150,7 +1433,7 @@ static int script_event_bridge(const GbsScriptSource *source,
         }
     }
 
-    if (strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+    if (!event->commented && strcmp(event->command, "EVENT_FADE_IN") == 0 &&
         (is_scene_init || ctx->current_scene_auto_fade))
         ctx->current_scene_manual_fade = 1;
 
@@ -1186,6 +1469,7 @@ int gbs_compile_project_scripts(const char *project_root,
 
     ScContext context;
     memset(&context, 0, sizeof(context));
+    context.project = project;
     snprintf(context.default_sprite_mode, sizeof(context.default_sprite_mode), "8x16");
     char settings_path[SC_PATH_CAP];
     if (snprintf(settings_path, sizeof(settings_path), "%s/project/settings.gbsres",
