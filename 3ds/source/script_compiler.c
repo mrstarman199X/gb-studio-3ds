@@ -1774,6 +1774,45 @@ static int compile_empty_scene_initializers(const GbsProject *project,
 }
 
 
+
+static int discover_script_value_variables(ScContext *ctx,
+                                           const GbsJsonDocument *document,
+                                           const char *pointer,
+                                           unsigned depth) {
+    if (depth > 24u) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "ScriptValue reference scan exceeds the native nesting limit");
+        return 0;
+    }
+    if (gbs_json_document_value_type(document, pointer) != GBS_JSON_OBJECT)
+        return 1;
+
+    char type_path[GBS_SCRIPT_MAX_PATH], value_path[GBS_SCRIPT_MAX_PATH];
+    char type[32] = "";
+    if (!append_pointer(type_path, sizeof(type_path), pointer, "type") ||
+        !gbs_json_document_read_string(document, type_path, type, sizeof(type)))
+        return 1;
+
+    if (strcmp(type, "variable") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)))
+            return 1;
+        return resolve_variable(ctx, id, symbol, sizeof(symbol));
+    }
+
+    if (strcmp(type, "add") == 0 || strcmp(type, "sub") == 0 ||
+        strcmp(type, "mul") == 0 || strcmp(type, "div") == 0 ||
+        strcmp(type, "mod") == 0) {
+        char left[GBS_SCRIPT_MAX_PATH], right[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(left, sizeof(left), pointer, "valueA") ||
+            !append_pointer(right, sizeof(right), pointer, "valueB")) return 1;
+        if (!discover_script_value_variables(ctx, document, left, depth + 1u) ||
+            !discover_script_value_variables(ctx, document, right, depth + 1u)) return 0;
+    }
+    return 1;
+}
+
 static int variable_discovery_bridge(const GbsScriptSource *source,
                                      const GbsScriptEvent *event,
                                      void *context) {
@@ -1789,24 +1828,10 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
         if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
 
         char value_pointer[GBS_SCRIPT_MAX_PATH];
-        char value_type_pointer[GBS_SCRIPT_MAX_PATH];
-        char value_pointer_nested[GBS_SCRIPT_MAX_PATH];
-        char value_type[32] = "";
         if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value"))
             return 1;
-        if (!append_pointer(value_type_pointer, sizeof(value_type_pointer),
-                            value_pointer, "type") ||
-            !gbs_json_document_read_string(event->document, value_type_pointer,
-                                           value_type, sizeof(value_type)))
-            return 1;
-        if (strcmp(value_type, "variable") == 0 &&
-            append_pointer(value_pointer_nested, sizeof(value_pointer_nested),
-                           value_pointer, "value") &&
-            gbs_json_document_read_string(event->document, value_pointer_nested,
-                                          id, sizeof(id))) {
-            if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
-        }
-        return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                value_pointer, 0u);
     }
 
     if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
