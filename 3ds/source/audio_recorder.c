@@ -63,7 +63,6 @@ static bool write_sound_resource(const char *project_path,
             (int)sizeof(resource_path)) return false;
     if (access(resource_path, F_OK) == 0) return false;
 
-    if (!resource) return false;
     char stem[96];
     char display_name[96];
     size_t stem_length = filename_length - 4;
