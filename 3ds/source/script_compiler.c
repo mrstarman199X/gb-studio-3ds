@@ -175,21 +175,17 @@ static int output_script(ScContext *ctx) {
         ".include \"vm.i\"\n"
         ".include \"data/game_globals.i\"\n\n"
         "%s"
+        "%s"
         ".area _CODE_255\n"
+        "%s"
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
         "_%s::\n",
         ctx->current_symbol,
         ctx->has_wait_call ? ".globl b_wait_frames, _wait_frames\n" : "",
+        ctx->has_fade_dependency ? ".globl _fade_frames_per_step\n" : "",
+        ctx->has_wait_local ? ".LOCAL_TMP0_WAIT_ARGS = -1\n" : "",
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) >= 0;
-    if (ok && ctx->has_fade_dependency &&
-        fputs(".globl _fade_frames_per_step\n", source) < 0) ok = 0;
-
-    /* Place the fade dependency before the area and bank labels. */
-    if (ok && ctx->has_fade_dependency) {
-        /* The previous block emitted the label already; keep this symbol global too. */
-        if (fputs("", source) < 0) ok = 0;
-    }
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
     if (ok && ctx->has_wait_local &&
