@@ -428,6 +428,105 @@ static int read_fade_speed(const GbsScriptEvent *event, int *speed) {
     return 1;
 }
 
+
+static int read_argument_string(const GbsScriptEvent *event, const char *key,
+                                char *out, size_t capacity) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    return args_pointer(pointer, sizeof(pointer), event, key) &&
+           gbs_json_document_read_string(event->document, pointer, out, capacity);
+}
+
+static int emit_variable_increment(ScContext *ctx, const char *symbol, int decrement) {
+    return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT8 1\n"
+        "            .R_OPERATOR %s\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",
+        symbol, decrement ? ".SUB" : ".ADD", symbol);
+}
+
+static int compile_variable_set(ScContext *ctx, const GbsScriptEvent *event) {
+    char destination_id[GBS_MODEL_TEXT_CAP] = "";
+    char destination[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "variable", destination_id,
+                              sizeof(destination_id)) ||
+        !resolve_variable(ctx, destination_id, destination, sizeof(destination))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE has an invalid destination variable");
+        return 0;
+    }
+
+    char value_pointer[GBS_SCRIPT_MAX_PATH], value_type[32] = "";
+    if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE value path is too long");
+        return 0;
+    }
+    GbsJsonValueType json_type =
+        gbs_json_document_value_type(event->document, value_pointer);
+    if (json_type == GBS_JSON_NUMBER) {
+        double value = 0;
+        if (!gbs_json_document_read_number(event->document, value_pointer, &value) ||
+            floor(value) != value || value < -32768 || value > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE requires an integer value from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %.0f\n", destination, value);
+    }
+    if (json_type != GBS_JSON_OBJECT) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "EVENT_SET_VALUE expects a GB Studio ScriptValue object");
+        return 0;
+    }
+
+    char type_pointer[GBS_SCRIPT_MAX_PATH], raw_value_pointer[GBS_SCRIPT_MAX_PATH];
+    char raw_value[GBS_MODEL_TEXT_CAP] = "";
+    if (!append_pointer(type_pointer, sizeof(type_pointer), value_pointer, "type") ||
+        !gbs_json_document_read_string(event->document, type_pointer,
+                                       value_type, sizeof(value_type)) ||
+        !append_pointer(raw_value_pointer, sizeof(raw_value_pointer),
+                        value_pointer, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is malformed");
+        return 0;
+    }
+
+    if (strcmp(value_type, "number") == 0) {
+        double value = 0;
+        if (!gbs_json_document_read_number(event->document, raw_value_pointer, &value) ||
+            floor(value) != value || value < -32768 || value > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE number must be an integer from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %.0f\n", destination, value);
+    }
+    if (strcmp(value_type, "true") == 0)
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, 1\n", destination);
+    if (strcmp(value_type, "false") == 0)
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, 0\n", destination);
+
+    if (!gbs_json_document_read_string(event->document, raw_value_pointer,
+                                       raw_value, sizeof(raw_value))) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is missing its value");
+        return 0;
+    }
+    if (strcmp(value_type, "variable") == 0) {
+        char source[SC_TEXT_CAP];
+        if (!resolve_variable(ctx, raw_value, source, sizeof(source))) return 0;
+        return buffer_append(&ctx->body, "        VM_SET %s, %s\n", destination, source);
+    }
+    if (strcmp(value_type, "constant") == 0) {
+        char constant[SC_TEXT_CAP];
+        if (!resolve_constant(ctx, raw_value, constant, sizeof(constant))) return 0;
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %s\n", destination, constant);
+    }
+
+    snprintf(ctx->error, sizeof(ctx->error),
+             "EVENT_SET_VALUE ScriptValue type '%s' needs the unported GB Studio expression compiler",
+             value_type);
+    return 0;
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
@@ -520,6 +619,37 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
     }
 
+    if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_DEC_VALUE") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        char symbol[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Variable increment/decrement has an invalid variable id");
+            return 0;
+        }
+        return emit_variable_increment(ctx, symbol,
+               strcmp(event->command, "EVENT_DEC_VALUE") == 0);
+    }
+
+    if (strcmp(event->command, "EVENT_SET_VALUE") == 0)
+        return compile_variable_set(ctx, event);
+
+    if (strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_FALSE") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        char symbol[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Boolean variable event has an invalid variable id");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %d\n",
+                             symbol, strcmp(event->command, "EVENT_SET_TRUE") == 0 ? 1 : 0);
+    }
+
     snprintf(ctx->error, sizeof(ctx->error),
              "Unsupported event %s: its GB Studio event handler has not been ported",
              event->command);
@@ -595,23 +725,36 @@ int gbs_compile_project_scripts(const char *project_root,
         return 0;
     }
 
+    if (!load_project_variables(project, &context)) {
+        set_error(error, error_capacity, context.error);
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
     GbsProjectScriptWalkStats stats;
     int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
     int output_ok = walk_ok && output_script(&context);
+    int globals_ok = output_ok && write_global_tables(&context);
     report->scripts_total = stats.script_count;
     report->scripts_compiled = context.compiled_count;
-    if (!walk_ok || !output_ok || stats.truncated || stats.invalid_event_count ||
+    if (!walk_ok || !output_ok || !globals_ok || stats.truncated || stats.invalid_event_count ||
         stats.malformed_field_count || stats.unresolved_custom_event_count) {
         report->scripts_failed = 1;
         set_error(error, error_capacity,
                   context.error[0] ? context.error :
                   "Project scripts are malformed, truncated, or contain unresolved custom events");
         free(context.body.data);
+        free(context.variables);
+        free(context.constants);
         free(project);
         return 0;
     }
 
     free(context.body.data);
+    free(context.variables);
+    free(context.constants);
     free(project);
     set_error(error, error_capacity, "");
     return 1;
