@@ -43,6 +43,10 @@ A ROM link-stage wrapper now exists at `3ds/gb/Makefile`. It compiles the pinned
 
 The native sound compiler now reads GB Studio `sound` resources of type `wav` and emits the same GBVM sample-stream structure as the desktop `compileWav` path: 32-sample blocks, 4-bit packed samples, the `0b00000110` block marker, and the `0b00000111` terminator. It writes the `sounds/<symbol>.c` and `<symbol>.h` generated files expected by the GB Studio linker. The first pass accepts uncompressed PCM WAV (8/16-bit, 1-8 channels), converts to mono 8-bit sample values, and resamples rates outside 8,000-8,192 Hz to 8 kHz. VGM and FXHammer are explicitly rejected rather than silently omitted. The microphone recorder now registers recordings as normal `sound` resources in `project/sounds`, in addition to placing their WAV data in `assets/sounds`.
 
+## Native font-data pass
+
+The native font compiler now reads GB Studio font PNG sheets and companion `.json` table overrides. It applies the desktop font pixel-index thresholds, slices the 8x8 glyph grid, trims transparent columns, deduplicates glyphs by trimmed width and pixel data, builds the character lookup table, and emits the GBVM `font_desc_t` C source/header pair. The first native importer bounds the input to 8 MiB and decoded dimensions to 1024x1024 for Old 3DS memory safety. It preserves the desktop compiler's bit-depth and variable-width flag rules.
+
 ## Required compiler milestones
 
 1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The native JSON/resource model includes bounded nested JSON Pointer access, cached document traversal, recursive script-event walking, and schema-preserving field writers. The native PNG compiler emits monochrome background data, raw-order GBVM tileset_t resources, and flattened monochrome scene tilemap backgrounds. CGB scene attributes, palette extraction, autotile resolution, full cross-reference validation, and the rest of compileData remain outstanding.
