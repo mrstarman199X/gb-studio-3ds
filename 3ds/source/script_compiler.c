@@ -42,6 +42,10 @@ typedef struct {
 } ScSoundDependency;
 
 typedef struct {
+    char symbol[SC_TEXT_CAP];
+} ScEmittedSymbol;
+
+typedef struct {
     char build_root[SC_PATH_CAP];
     char current_key[SC_PATH_CAP];
     char current_symbol[SC_TEXT_CAP];
@@ -65,6 +69,9 @@ typedef struct {
     unsigned next_sfx_index;
     ScSoundDependency sound_dependencies[64];
     size_t sound_dependency_count;
+    ScEmittedSymbol *emitted_symbols;
+    size_t emitted_symbol_count;
+    size_t emitted_symbol_capacity;
     size_t compiled_count;
     char error[512];
 } ScContext;
@@ -530,8 +537,43 @@ static int add_sound_dependency(ScContext *ctx, const char *symbol) {
     return 1;
 }
 
+static int register_emitted_script_symbol(ScContext *ctx) {
+    for (size_t i = 0; i < ctx->emitted_symbol_count; i++) {
+        if (strcmp(ctx->emitted_symbols[i].symbol, ctx->current_symbol) == 0) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Duplicate generated GBVM script symbol '%s'; project resource symbols must be unique",
+                     ctx->current_symbol);
+            return 0;
+        }
+    }
+    if (ctx->emitted_symbol_count >= GBS_SCRIPT_MAX_EVENTS) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Project exceeds the generated script symbol limit");
+        return 0;
+    }
+    if (ctx->emitted_symbol_count == ctx->emitted_symbol_capacity) {
+        size_t next = ctx->emitted_symbol_capacity
+            ? ctx->emitted_symbol_capacity * 2u : 32u;
+        if (next > GBS_SCRIPT_MAX_EVENTS) next = GBS_SCRIPT_MAX_EVENTS;
+        ScEmittedSymbol *grown = (ScEmittedSymbol *)realloc(
+            ctx->emitted_symbols, next * sizeof(ScEmittedSymbol));
+        if (!grown) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Not enough memory to track generated GBVM script symbols");
+            return 0;
+        }
+        ctx->emitted_symbols = grown;
+        ctx->emitted_symbol_capacity = next;
+    }
+    snprintf(ctx->emitted_symbols[ctx->emitted_symbol_count].symbol,
+             sizeof(ctx->emitted_symbols[0].symbol), "%s", ctx->current_symbol);
+    ctx->emitted_symbol_count++;
+    return 1;
+}
+
 static int output_script(ScContext *ctx) {
     if (!ctx->current_open) return 1;
+    if (!register_emitted_script_symbol(ctx)) return 0;
     if (ctx->current_scene_auto_fade && !ctx->current_scene_manual_fade) {
         static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
         int speed = ctx->current_scene_auto_fade_speed;
@@ -1725,8 +1767,14 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->current_scene_manual_fade = 1;
 
     if (!compile_event(ctx, event)) {
-        if (!ctx->error[0])
-            snprintf(ctx->error, sizeof(ctx->error), "Could not compile event %s", event->command);
+        char detail[sizeof(ctx->error)];
+        snprintf(detail, sizeof(detail), "%s",
+                 ctx->error[0] ? ctx->error : "Unknown GBVM event compilation error");
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "%s: %s '%s' (owner '%s', resource %s, field %s, event #%lu)",
+                 detail, source->owner_type, source->owner_name,
+                 source->owner_id, source->script_key, event->command,
+                 (unsigned long)event->ordinal);
         return 0;
     }
     return 1;
@@ -1808,6 +1856,7 @@ int gbs_compile_project_scripts(const char *project_root,
                   context.error[0] ? context.error :
                   "Project scripts are malformed, truncated, or contain unresolved custom events");
         free(context.body.data);
+        free(context.emitted_symbols);
         free(context.variables);
         free(context.constants);
         free(project);
@@ -1815,6 +1864,7 @@ int gbs_compile_project_scripts(const char *project_root,
     }
 
     free(context.body.data);
+    free(context.emitted_symbols);
     free(context.variables);
     free(context.constants);
     free(project);
