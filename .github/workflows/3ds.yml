@@ -1,0 +1,54 @@
+name: Nintendo 3DS build
+
+on:
+  push:
+    branches:
+      - 3ds-port
+    paths:
+      - "3ds/**"
+      - ".github/workflows/3ds.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:20260610
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Validate embedded GB Studio project template
+        working-directory: 3ds
+        run: python3 tests/validate_template.py
+
+      - name: Run host-side Game Boy emulator smoke test
+        working-directory: 3ds
+        run: |
+          gcc -std=c99 -O2 -DENABLE_SOUND=0 tests/emulator_smoke.c -o /tmp/gb-emulator-smoke
+          /tmp/gb-emulator-smoke
+
+      - name: Verify devkitPro toolchain
+        run: |
+          test -n "$DEVKITPRO"
+          test -n "$DEVKITARM"
+          test -f "$DEVKITARM/3ds_rules"
+
+      - name: Build native 3DS application
+        working-directory: 3ds
+        run: make
+
+      - name: Upload 3DS homebrew build
+        uses: actions/upload-artifact@v4
+        with:
+          name: gb-studio-3ds-homebrew
+          path: |
+            3ds/gb-studio-3ds.3dsx
+            3ds/gb-studio-3ds.elf
+            3ds/gb-studio-3ds.smdh
+          if-no-files-found: error
