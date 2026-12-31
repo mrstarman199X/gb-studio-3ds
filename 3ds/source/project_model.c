@@ -998,16 +998,29 @@ int gbs_project_validate_unique_resources(const GbsProject *project,
 
     for (size_t i = 0; i < project->resource_count; i++) {
         const GbsResource *resource = &project->resources[i];
-        if (!resource->valid_json || !resource->type[0] || !resource->id[0]) {
+        if (!resource->valid_json || !resource->type[0]) {
             if (error && error_capacity)
                 snprintf(error, error_capacity,
-                         "Project resource %lu has no valid type or ID",
+                         "Project resource %lu has no valid resource type",
                          (unsigned long)i);
             return 0;
         }
+        /* Project-wide singleton data files are not addressable resources. */
+        int id_optional =
+            strcmp(resource->type, "settings") == 0 ||
+            strcmp(resource->type, "variables") == 0 ||
+            strcmp(resource->type, "engineFieldValues") == 0;
+        if (!resource->id[0] && !id_optional) {
+            if (error && error_capacity)
+                snprintf(error, error_capacity,
+                         "Project resource %lu (%s) is missing its resource ID",
+                         (unsigned long)i, resource->type);
+            return 0;
+        }
+        if (!resource->id[0]) continue;
         for (size_t j = 0; j < i; j++) {
             const GbsResource *previous = &project->resources[j];
-            if (strcmp(resource->id, previous->id) == 0) {
+            if (previous->id[0] && strcmp(resource->id, previous->id) == 0) {
                 if (error && error_capacity)
                     snprintf(error, error_capacity,
                              "Duplicate GB Studio resource ID '%s' (%s and %s)",
