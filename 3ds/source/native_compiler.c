@@ -143,7 +143,9 @@ int gbs_compile_project_backgrounds(const char *project_root,
         compiler_error(error, error_capacity, "Missing project or generated build path");
         return 0;
     }
-    memset(report, 0, sizeof(*report));
+    report->backgrounds_total = 0;
+    report->backgrounds_compiled = 0;
+    report->backgrounds_failed = 0;
     if (error && error_capacity) error[0] = '\0';
     GbsProject *project = (GbsProject *)malloc(sizeof(*project));
     if (!project) {

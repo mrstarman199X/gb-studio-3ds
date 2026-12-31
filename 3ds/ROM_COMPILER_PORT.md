@@ -57,6 +57,10 @@ A native sprite pass now reads GB Studio sprite resources and their PNG sheets. 
 
 This pass currently compiles all indexed sprite resources in deterministic symbol order. It is not yet connected to the complete scene/actor dependency graph or ROM export orchestration. CGB-only allocation currently uses project-level `colorMode`, rather than GB Studio's per-referenced-sprite mode resolution. The full event-to-GBVM script compiler, resource reachability, music formats, and the final GBDK toolchain path remain separate work.
 
+## Unified native asset pass
+
+The resource converters can now be run through `gbs_compile_project_native_assets`. It checks the project index once up front, then runs background/tileset, scene tilemap/collision, palette, WAV sound, font, avatar, emote, and sprite passes in dependency-aware order while preserving per-pass report counters. It rejects incomplete project indexes and stops on the first unsupported or malformed asset rather than silently generating partial output. The existing background pass is explicitly still monochrome-only, so projects with backgrounds in mixed/CGB mode are rejected until that converter is extended.
+
 ## Required compiler milestones
 
 1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The native JSON/resource model includes bounded nested JSON Pointer access, cached document traversal, recursive script-event walking, and schema-preserving field writers. The native PNG compiler emits monochrome background data, raw-order GBVM tileset_t resources, and flattened monochrome scene tilemap backgrounds. CGB scene attributes, palette extraction, autotile resolution, full cross-reference validation, and the rest of compileData remain outstanding.

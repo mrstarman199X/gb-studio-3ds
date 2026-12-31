@@ -82,4 +82,10 @@ int gbs_compile_project_sprites(const char *project_root,
                                 GbsNativeCompileReport *report,
                                 char *error, size_t error_capacity);
 
+/* Run the currently implemented deterministic resource-to-GBVM asset passes. */
+int gbs_compile_project_native_assets(const char *project_root,
+                                      const char *build_root,
+                                      GbsNativeCompileReport *report,
+                                      char *error, size_t error_capacity);
+
 #endif
