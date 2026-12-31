@@ -47,6 +47,10 @@ The native sound compiler now reads GB Studio `sound` resources of type `wav` an
 
 The native font compiler now reads GB Studio font PNG sheets and companion `.json` table overrides. It applies the desktop font pixel-index thresholds, slices the 8x8 glyph grid, trims transparent columns, deduplicates glyphs by trimmed width and pixel data, builds the character lookup table, and emits the GBVM `font_desc_t` C source/header pair. The first native importer bounds the input to 8 MiB and decoded dimensions to 1024x1024 for Old 3DS memory safety. It preserves the desktop compiler's bit-depth and variable-width flag rules.
 
+## Native avatar and emote data pass
+
+The native asset compiler now converts project avatar and emote PNG sheets into the original GBVM 2bpp tile-array resources. It applies GB Studio's separate grayscale tile palette and sprite transparency palette, preserves the desktop row/column tile ordering differences, emits emote C/header pairs, and groups avatars into 16-entry avatar font resources with the same index table/font descriptor layout as the desktop compiler. It validates resource dimensions and limits per-image decode memory on the Old 3DS.
+
 ## Required compiler milestones
 
 1. **Native project/resource loader.** Parse `.gbsproj` and `.gbsres` files, resolve resource IDs/references, and load scenes, settings, scripts, and assets without Node. The native JSON/resource model includes bounded nested JSON Pointer access, cached document traversal, recursive script-event walking, and schema-preserving field writers. The native PNG compiler emits monochrome background data, raw-order GBVM tileset_t resources, and flattened monochrome scene tilemap backgrounds. CGB scene attributes, palette extraction, autotile resolution, full cross-reference validation, and the rest of compileData remain outstanding.

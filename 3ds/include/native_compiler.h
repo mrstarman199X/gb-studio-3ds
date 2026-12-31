@@ -26,6 +26,12 @@ typedef struct {
     size_t fonts_total;
     size_t fonts_compiled;
     size_t fonts_failed;
+    size_t avatars_total;
+    size_t avatars_compiled;
+    size_t avatars_failed;
+    size_t emotes_total;
+    size_t emotes_compiled;
+    size_t emotes_failed;
 } GbsNativeCompileReport;
 
 int gbs_compile_project_backgrounds(const char *project_root,
@@ -58,5 +64,14 @@ int gbs_compile_project_fonts(const char *project_root,
                               const char *build_root,
                               GbsNativeCompileReport *report,
                               char *error, size_t error_capacity);
+
+int gbs_compile_project_avatars(const char *project_root,
+                                const char *build_root,
+                                GbsNativeCompileReport *report,
+                                char *error, size_t error_capacity);
+int gbs_compile_project_emotes(const char *project_root,
+                               const char *build_root,
+                               GbsNativeCompileReport *report,
+                               char *error, size_t error_capacity);
 
 #endif
