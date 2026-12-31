@@ -406,10 +406,12 @@ static int prepare_tiles(SpSprite *s, const uint8_t *image,
                     make_visible(image,s->image_w,s->image_h,t->slice_x,t->slice_y,
                                  th,t->flip_x,t->flip_y,mask,s->canvas_w,s->canvas_h,
                                  x,y,raw,t->pixels);
+                    uint8_t flipped[128];
+                    flip_pixels(raw, flipped, th, t->flip_x, t->flip_y);
                     for (int py=0; py<th; py++)
                         for (int px=0; px<8; px++) {
                             int mx=x+px,my=y+py;
-                            uint8_t v=raw[py*8+px];
+                            uint8_t v=flipped[py*8+px];
                             if (v && mx>=0 && my>=0 && mx<s->canvas_w && my<s->canvas_h)
                                 mask[my*s->canvas_w+mx]=v;
                         }
@@ -489,7 +491,10 @@ static int write_tilesets(const SpSprite *s, const uint8_t *unique,
     int factor=th==8?1:2;
     size_t total=unique_count*(size_t)factor;
     if(total>512){fail(error,cap,"Sprite has too many 8x8 tile entries");return 0;}
-    size_t bank1=color_only?(th==16?((total+3)/4)*2:(total+1)/2):total;
+    /* 8x16 bank allocation is expressed in metasprite-tile units by GB Studio. */
+    size_t bank1=color_only
+        ? (th==16 ? ((unique_count+3u)/4u)*2u : (total+1u)/2u)
+        : total;
     if(bank1>total)bank1=total;
     size_t bank2=total-bank1;
     if(bank1>256||bank2>256){fail(error,cap,"Sprite exceeds Game Boy object tile-bank capacity");return 0;}
@@ -748,7 +753,7 @@ static int compile_sprite(const SpRef *ref,const char *project_root,
     }
 
     int bank1=tile_total;
-    if(color_only)bank1=th==16?((tile_total+3)/4)*2:(tile_total+1)/2;
+    if(color_only)bank1=th==16?(int)(((unique_count+3u)/4u)*2u):(tile_total+1)/2;
     if(bank1>tile_total)bank1=tile_total;
     for(size_t si=0;si<s.state_count;si++)
         for(size_t ai=0;ai<s.states[si].count;ai++)
