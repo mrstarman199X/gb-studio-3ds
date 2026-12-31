@@ -755,6 +755,9 @@ static int write_legacy_sfx(ScContext *ctx, int channel, double frames,
                             const uint8_t *register_data, size_t register_count,
                             char *symbol, size_t symbol_capacity) {
     static const uint8_t channel_masks[5] = {0, 0xF8, 0x79, 0xFA, 0x7B};
+    static const char *const mute_mask_bits[5] = {
+        "", "00000001", "00000010", "00000100", "00001000"
+    };
     static const uint8_t channel_stop[5][4] = {
         {0,0,0,0}, {0x01,0x28,0x00,0xC0}, {0x01,0x29,0x00,0xC0},
         {0x01,0x2A,0x00,0xC0}, {0x01,0x2B,0x00,0xC0}
@@ -824,10 +827,10 @@ static int write_legacy_sfx(ScContext *ctx, int channel, double frames,
         "    0x%02X, 0x%02X, 0x%02X, 0x%02X,\n"
         "    0x01, 0b00000111\n"
         "};\n"
-        "void AT(0b%08u) __mute_mask_%s;\n",
+        "void AT(0b%s) __mute_mask_%s;\n",
         channel_stop[channel][0], channel_stop[channel][1],
         channel_stop[channel][2], channel_stop[channel][3],
-        (unsigned)mute_mask, symbol) < 0) ok = 0;
+        mute_mask_bits[channel], symbol) < 0) ok = 0;
     if (fclose(source) != 0) ok = 0;
     if (!ok) {
         remove(source_tmp);
@@ -853,12 +856,12 @@ static int write_legacy_sfx(ScContext *ctx, int channel, double frames,
         "#ifndef %s\n#define %s\n\n"
         "#include <gbdk/platform.h>\n"
         "#include <stdint.h>\n\n"
-        "#define MUTE_MASK_%s 0x%02X\n"
+        "#define MUTE_MASK_%s 0b%s\n"
         "BANKREF_EXTERN(%s)\n"
         "extern const uint8_t %s[];\n"
         "extern void __mute_mask_%s;\n\n"
         "#endif\n",
-        guard, guard, symbol, (unsigned)mute_mask,
+        guard, guard, symbol, mute_mask_bits[channel],
         symbol, symbol, symbol) < 0) ok = 0;
     if (fclose(header) != 0) ok = 0;
     if (!ok || rename(source_tmp, source_path) != 0 ||
@@ -901,8 +904,7 @@ static int compile_sound_play_effect(ScContext *ctx,
     char pointer[GBS_SCRIPT_MAX_PATH];
     double duration = 0.5;
 
-    if (!append_pointer(pointer, sizeof(pointer), event->path, "args") ||
-        !append_pointer(pointer, sizeof(pointer), pointer, "type")) {
+    if (!args_pointer(pointer, sizeof(pointer), event, "type")) {
         snprintf(ctx->error, sizeof(ctx->error), "Sound event argument path is too long");
         return 0;
     }
@@ -937,16 +939,14 @@ static int compile_sound_play_effect(ScContext *ctx,
             double frequency = 200.0;
             if (args_pointer(pointer, sizeof(pointer), event, "frequency"))
                 (void)read_script_number(event->document, pointer, 200.0, &frequency);
-            long period = frequency <= 0.0 ? 0L :
-                (long)(2048.0 - (131072.0 / frequency) + 0.5);
-            if (period >= 2048) period = 2047;
-            if (period < 0) period = 0;
+            int32_t period = frequency <= 0.0 ? 0 :
+                (int32_t)(2048.0 - (131072.0 / frequency) + 0.5);
             channel = 1;
             registers[0] = 0x00;
             registers[1] = 0x01;
             registers[2] = 0xF0;
             registers[3] = (uint8_t)(period & 0xFF);
-            registers[4] = (uint8_t)(0x80u | ((unsigned long)period & 0x0700u) >> 8);
+            registers[4] = (uint8_t)(0x80u | ((period & 0x0700) >> 8));
             register_count = 5;
         } else if (strcmp(type, "crash") == 0) {
             registers[0] = 0x01;
@@ -997,7 +997,7 @@ static int compile_sound_play_effect(ScContext *ctx,
     }
     char symbol[SC_TEXT_CAP] = "";
     char sound_type[24] = "";
-    int effect = 0, num_effects = 0;
+    int num_effects = 0;
     int valid = gbs_json_document_read_string(&document, "/symbol", symbol, sizeof(symbol)) &&
                 gbs_json_document_read_string(&document, "/type", sound_type, sizeof(sound_type)) &&
                 safe_symbol(symbol);
@@ -1015,10 +1015,7 @@ static int compile_sound_play_effect(ScContext *ctx,
     }
     (void)gbs_json_document_read_integer(&document, "/numEffects", &num_effects);
     gbs_json_document_close(&document);
-    (void)args_pointer(pointer, sizeof(pointer), event, "effect");
-    if (pointer[0]) (void)gbs_json_document_read_integer(event->document, pointer, &effect);
-    if (effect < 0) effect = 0;
-    if (num_effects > 0 && effect >= num_effects) effect = num_effects - 1;
+    (void)num_effects;
 
     if (!buffer_append(&ctx->body,
         "        VM_SFX_PLAY ___bank_%s, _%s, ___mute_mask_%s, %s\n",
