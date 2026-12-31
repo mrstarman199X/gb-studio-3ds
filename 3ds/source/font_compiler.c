@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #define FONT_PATH_CAP 1024
@@ -540,6 +541,12 @@ static int compile_one_font(const GbsProject *project,
     size_t hash_mask = hash_capacity - 1u;
     int variable_width = 0;
     int one_bit = 1;
+    for (size_t p = 0; p < (size_t)image_width * image_height; p++) {
+        if (pixels[p] == 1 || pixels[p] == 2) {
+            one_bit = 0;
+            break;
+        }
+    }
     for (unsigned ty = 0; ty < tiles_high; ty++) {
         for (unsigned tx = 0; tx < tiles_wide; tx++) {
             GbsFontGlyph glyph;
