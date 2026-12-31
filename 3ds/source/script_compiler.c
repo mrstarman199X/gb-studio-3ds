@@ -607,9 +607,17 @@ static int make_script_symbol(const GbsScriptSource *source,
     }
 
     char owner_symbol[SC_TEXT_CAP] = "";
-    if (!read_owner_string(event, base, "symbol", owner_symbol, sizeof(owner_symbol)) ||
-        !safe_symbol(owner_symbol)) {
-        set_error(error, error_cap, "Script owner has a missing or unsafe GB Studio symbol");
+    int actor_start = strcmp(source->owner_type, "actor") == 0 &&
+                      strcmp(source->script_key, "startScript") == 0;
+    int owner_symbol_ok = actor_start
+        ? gbs_json_document_read_string(event->document, "/symbol",
+                                        owner_symbol, sizeof(owner_symbol))
+        : read_owner_string(event, base, "symbol", owner_symbol,
+                            sizeof(owner_symbol));
+    if (!owner_symbol_ok || !safe_symbol(owner_symbol)) {
+        set_error(error, error_cap, actor_start
+            ? "Actor start script cannot resolve its containing scene symbol"
+            : "Script owner has a missing or unsafe GB Studio symbol");
         return 0;
     }
 
