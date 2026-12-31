@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -36,6 +37,10 @@ typedef struct {
 } ScConstant;
 
 typedef struct {
+    char symbol[SC_TEXT_CAP];
+} ScSoundDependency;
+
+typedef struct {
     char build_root[SC_PATH_CAP];
     char current_key[SC_PATH_CAP];
     char current_symbol[SC_TEXT_CAP];
@@ -57,6 +62,8 @@ typedef struct {
     char default_sprite_mode[16];
     const GbsProject *project;
     unsigned next_sfx_index;
+    ScSoundDependency sound_dependencies[64];
+    size_t sound_dependency_count;
     size_t compiled_count;
     char error[512];
 } ScContext;
@@ -444,6 +451,21 @@ static int write_global_tables(ScContext *ctx) {
 
 
 
+static int add_sound_dependency(ScContext *ctx, const char *symbol) {
+    for (size_t i = 0; i < ctx->sound_dependency_count; i++) {
+        if (strcmp(ctx->sound_dependencies[i].symbol, symbol) == 0) return 1;
+    }
+    if (ctx->sound_dependency_count >=
+        sizeof(ctx->sound_dependencies) / sizeof(ctx->sound_dependencies[0])) {
+        snprintf(ctx->error, sizeof(ctx->error), "A script references more than 64 sound effects");
+        return 0;
+    }
+    snprintf(ctx->sound_dependencies[ctx->sound_dependency_count].symbol,
+             sizeof(ctx->sound_dependencies[0].symbol), "%s", symbol);
+    ctx->sound_dependency_count++;
+    return 1;
+}
+
 static int output_script(ScContext *ctx) {
     if (!ctx->current_open) return 1;
     if (ctx->current_scene_auto_fade && !ctx->current_scene_manual_fade) {
@@ -500,19 +522,25 @@ static int output_script(ScContext *ctx) {
     int ok = fprintf(source,
         ".module %s\n\n"
         ".include \"vm.i\"\n"
-        ".include \"data/game_globals.i\"\n\n"
-        "%s"
-        "%s"
-        ".area _CODE_255\n"
-        "%s"
+        ".include \"data/game_globals.i\"\n\n",
+        ctx->current_symbol) >= 0;
+    if (ok && ctx->has_wait_call &&
+        fputs(".globl b_wait_frames, _wait_frames\n", source) < 0) ok = 0;
+    if (ok && ctx->has_fade_dependency &&
+        fputs(".globl _fade_frames_per_step\n", source) < 0) ok = 0;
+    for (size_t i = 0; ok && i < ctx->sound_dependency_count; i++) {
+        const char *symbol = ctx->sound_dependencies[i].symbol;
+        if (fprintf(source, ".globl ___bank_%s, _%s, ___mute_mask_%s\n",
+                    symbol, symbol, symbol) < 0) ok = 0;
+    }
+    if (ok && fputs("\n.area _CODE_255\n", source) < 0) ok = 0;
+    if (ok && ctx->has_wait_local &&
+        fputs(".LOCAL_TMP0_WAIT_ARGS = -1\n", source) < 0) ok = 0;
+    if (ok && fprintf(source,
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
         "_%s::\n",
-        ctx->current_symbol,
-        ctx->has_wait_call ? ".globl b_wait_frames, _wait_frames\n" : "",
-        ctx->has_fade_dependency ? ".globl _fade_frames_per_step\n" : "",
-        ctx->has_wait_local ? ".LOCAL_TMP0_WAIT_ARGS = -1\n" : "",
-        ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) >= 0;
+        ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
     if (ok && ctx->has_wait_local &&
@@ -573,6 +601,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_wait_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
+    ctx->sound_dependency_count = 0;
     ctx->current_scene_auto_fade = 0;
     ctx->current_scene_auto_fade_speed = 1;
     ctx->current_scene_manual_fade = 0;
@@ -971,6 +1000,7 @@ static int compile_sound_play_effect(ScContext *ctx,
         char symbol[SC_TEXT_CAP] = "";
         if (!write_legacy_sfx(ctx, channel, frames, registers, register_count,
                               symbol, sizeof(symbol))) return 0;
+        if (!add_sound_dependency(ctx, symbol)) return 0;
         if (!buffer_append(&ctx->body,
             "        VM_SFX_PLAY ___bank_%s, _%s, ___mute_mask_%s, %s\n",
             symbol, symbol, symbol, priority_symbol)) return 0;
@@ -1017,7 +1047,8 @@ static int compile_sound_play_effect(ScContext *ctx,
     gbs_json_document_close(&document);
     (void)num_effects;
 
-    if (!buffer_append(&ctx->body,
+    if (!add_sound_dependency(ctx, symbol) ||
+        !buffer_append(&ctx->body,
         "        VM_SFX_PLAY ___bank_%s, _%s, ___mute_mask_%s, %s\n",
         symbol, symbol, symbol, priority_symbol)) return 0;
     /* Desktop event compilation deliberately does not wait for referenced sound assets. */
@@ -1387,6 +1418,7 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->current_open = 1;
         ctx->current_lock = lock_script;
         ctx->next_sfx_index = 0;
+        ctx->sound_dependency_count = 0;
         ctx->has_wait_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
