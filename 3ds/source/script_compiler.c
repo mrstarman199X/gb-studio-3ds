@@ -264,6 +264,21 @@ static int load_project_variables(const GbsProject *project, ScContext *ctx) {
         }
         to_asm_symbol(raw_symbol, ctx->variables[i].symbol,
                       sizeof(ctx->variables[i].symbol));
+        if (!safe_symbol(ctx->variables[i].symbol)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Project variable has an invalid GBVM symbol");
+            return 0;
+        }
+        for (size_t previous = 0; previous < i; previous++) {
+            if (strcmp(ctx->variables[previous].id, ctx->variables[i].id) == 0 ||
+                strcmp(ctx->variables[previous].symbol, ctx->variables[i].symbol) == 0) {
+                gbs_json_document_close(&document);
+                snprintf(ctx->error, sizeof(ctx->error),
+                         "Project variables contain duplicate IDs or GBVM symbols");
+                return 0;
+            }
+        }
         ctx->variables[i].is_array =
             strcmp(type, "array") == 0 || length > 1;
         ctx->variables[i].length = (size_t)length;
@@ -293,6 +308,30 @@ static int load_project_variables(const GbsProject *project, ScContext *ctx) {
         }
         to_asm_symbol(raw_symbol, ctx->constants[i].symbol,
                       sizeof(ctx->constants[i].symbol));
+        if (!safe_symbol(ctx->constants[i].symbol)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Project constant has an invalid GBVM symbol");
+            return 0;
+        }
+        for (size_t previous = 0; previous < variables; previous++) {
+            if (strcmp(ctx->variables[previous].symbol,
+                       ctx->constants[i].symbol) == 0) {
+                gbs_json_document_close(&document);
+                snprintf(ctx->error, sizeof(ctx->error),
+                         "Project variable and constant symbols collide");
+                return 0;
+            }
+        }
+        for (size_t previous = 0; previous < i; previous++) {
+            if (strcmp(ctx->constants[previous].id, ctx->constants[i].id) == 0 ||
+                strcmp(ctx->constants[previous].symbol, ctx->constants[i].symbol) == 0) {
+                gbs_json_document_close(&document);
+                snprintf(ctx->error, sizeof(ctx->error),
+                         "Project constants contain duplicate IDs or GBVM symbols");
+                return 0;
+            }
+        }
         ctx->constants[i].value = (int)value;
         ctx->constant_count++;
     }
