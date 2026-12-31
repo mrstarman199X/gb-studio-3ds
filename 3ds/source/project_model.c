@@ -1005,18 +1005,8 @@ int gbs_project_validate_unique_resources(const GbsProject *project,
                          (unsigned long)i);
             return 0;
         }
-        /* Project-wide singleton data files are not addressable resources. */
-        int id_optional =
-            strcmp(resource->type, "settings") == 0 ||
-            strcmp(resource->type, "variables") == 0 ||
-            strcmp(resource->type, "engineFieldValues") == 0;
-        if (!resource->id[0] && !id_optional) {
-            if (error && error_capacity)
-                snprintf(error, error_capacity,
-                         "Project resource %lu (%s) is missing its resource ID",
-                         (unsigned long)i, resource->type);
-            return 0;
-        }
+        /* Some GB Studio project files are singleton configuration data,
+         * not ID-addressable resources. Only compare IDs when they exist. */
         if (!resource->id[0]) continue;
         for (size_t j = 0; j < i; j++) {
             const GbsResource *previous = &project->resources[j];
