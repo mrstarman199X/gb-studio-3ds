@@ -51,6 +51,10 @@ typedef struct {
     ScConstant *constants;
     size_t constant_count;
     size_t next_variable_offset;
+    int current_scene_auto_fade;
+    int current_scene_auto_fade_speed;
+    int current_scene_manual_fade;
+    char default_sprite_mode[16];
     size_t compiled_count;
     char error[512];
 } ScContext;
@@ -440,6 +444,19 @@ static int write_global_tables(ScContext *ctx) {
 
 static int output_script(ScContext *ctx) {
     if (!ctx->current_open) return 1;
+    if (ctx->current_scene_auto_fade && !ctx->current_scene_manual_fade) {
+        static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
+        int speed = ctx->current_scene_auto_fade_speed;
+        if (speed < 0 || speed > 6) speed = 1;
+        ctx->has_fade_dependency = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_IDLE\n"
+            "        VM_SET_CONST_INT8 _fade_frames_per_step, 0x%02X\n"
+            "        VM_FADE_IN 1\n", fade_speeds[speed])) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not append automatic scene fade");
+            return 0;
+        }
+    }
     char source_dir[SC_PATH_CAP], include_dir[SC_PATH_CAP];
     char source_path[SC_PATH_CAP], source_tmp[SC_PATH_CAP];
     char header_path[SC_PATH_CAP], header_tmp[SC_PATH_CAP];
@@ -554,6 +571,9 @@ static int output_script(ScContext *ctx) {
     ctx->has_wait_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
+    ctx->current_scene_auto_fade = 0;
+    ctx->current_scene_auto_fade_speed = 1;
+    ctx->current_scene_manual_fade = 0;
     return 1;
 }
 
@@ -607,11 +627,15 @@ static int make_script_symbol(const GbsScriptSource *source,
         *lock_script = 1;
     } else if (strcmp(source->owner_type, "actor") == 0) {
         if (strcmp(source->script_key, "startScript") == 0) {
-            snprintf(error, error_cap,
-                     "Actor start scripts must be merged into scene initialization");
-            return 0;
-        }
-        if (strcmp(source->script_key, "updateScript") == 0) {
+            if (!gbs_json_document_read_string(event->document, "/symbol",
+                                               owner_symbol, sizeof(owner_symbol)) ||
+                !safe_symbol(owner_symbol)) {
+                set_error(error, error_cap, "Actor start script cannot resolve its scene symbol");
+                return 0;
+            }
+            suffix = "init";
+            *lock_script = 1;
+        } else if (strcmp(source->script_key, "updateScript") == 0) {
             snprintf(error, error_cap,
                      "Actor update scripts require the unported loop and VM scheduling compiler");
             return 0;
@@ -964,14 +988,100 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     return 0;
 }
 
+
+static int compile_empty_scene_initializers(const GbsProject *project,
+                                            ScContext *ctx) {
+    for (size_t i = 0; i < project->resource_count; i++) {
+        const GbsResource *resource = &project->resources[i];
+        if (strcmp(resource->type, "scene") != 0) continue;
+        GbsJsonDocument document;
+        if (!gbs_json_document_open(&document, resource->path)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not read scene resource for empty initialization script");
+            return 0;
+        }
+        char symbol[SC_TEXT_CAP] = "";
+        if (!gbs_json_document_read_string(&document, "/symbol", symbol, sizeof(symbol)) ||
+            !safe_symbol(symbol)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Scene has a missing or invalid GBVM symbol");
+            return 0;
+        }
+        char filename[SC_TEXT_CAP + 8], path[SC_PATH_CAP];
+        snprintf(filename, sizeof(filename), "%s_init.s", symbol);
+        char source_dir[SC_PATH_CAP];
+        if (!path_join(source_dir, sizeof(source_dir), ctx->build_root, "src/data") ||
+            !path_join(path, sizeof(path), source_dir, filename)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Empty scene initializer output path is too long");
+            return 0;
+        }
+        FILE *existing = fopen(path, "rb");
+        if (existing) {
+            fclose(existing);
+            gbs_json_document_close(&document);
+            continue;
+        }
+
+        char mode[16] = "";
+        if (!gbs_json_document_read_string(&document, "/spriteMode", mode, sizeof(mode)))
+            snprintf(mode, sizeof(mode), "%s", ctx->default_sprite_mode[0]
+                     ? ctx->default_sprite_mode : "8x16");
+        if (strcmp(mode, "8x8") != 0 && strcmp(mode, "8x16") != 0) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Scene has an unsupported sprite mode");
+            return 0;
+        }
+
+        ctx->current_open = 1;
+        ctx->current_lock = 1;
+        ctx->has_wait_local = 0;
+        ctx->has_wait_call = 0;
+        ctx->has_fade_dependency = 0;
+        ctx->current_scene_manual_fade = 0;
+        ctx->current_scene_auto_fade = 1;
+        ctx->current_scene_auto_fade_speed = 1;
+        snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s_init", symbol);
+        snprintf(ctx->current_key, sizeof(ctx->current_key), "%s|scene_init", resource->path);
+        if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_%s\n", mode)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Could not write empty scene sprite-mode instruction");
+            return 0;
+        }
+
+        GbsJsonValueType fade_type =
+            gbs_json_document_value_type(&document, "/autoFadeSpeed");
+        if (fade_type == GBS_JSON_NULL) {
+            ctx->current_scene_auto_fade = 0;
+        } else if (fade_type == GBS_JSON_NUMBER) {
+            double speed = 1.0;
+            if (!gbs_json_document_read_number(&document, "/autoFadeSpeed", &speed) ||
+                floor(speed) != speed || speed < 0 || speed > 6) {
+                gbs_json_document_close(&document);
+                snprintf(ctx->error, sizeof(ctx->error), "Scene automatic fade speed is invalid");
+                return 0;
+            }
+            ctx->current_scene_auto_fade_speed = (int)speed;
+        }
+        gbs_json_document_close(&document);
+        if (!output_script(ctx)) return 0;
+    }
+    return 1;
+}
+
 static int script_event_bridge(const GbsScriptSource *source,
                                const GbsScriptEvent *event,
                                void *context) {
     ScContext *ctx = (ScContext *)context;
     char source_key[SC_PATH_CAP];
-    int key_length = snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
-                              source->resource_path, source->pointer,
-                              source->owner_type, source->script_key);
+    int is_scene_init = strcmp(source->owner_type, "scene") == 0 &&
+                        strcmp(source->script_key, "script") == 0;
+    int is_actor_start = strcmp(source->owner_type, "actor") == 0 &&
+                         strcmp(source->script_key, "startScript") == 0;
+    int key_length = is_scene_init || is_actor_start
+        ? snprintf(source_key, sizeof(source_key), "%s|scene_init", source->resource_path)
+        : snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
+                   source->resource_path, source->pointer,
+                   source->owner_type, source->script_key);
     if (key_length < 0 || (size_t)key_length >= sizeof(source_key)) {
         snprintf(ctx->error, sizeof(ctx->error), "Script source key is too long");
         return 0;
@@ -992,7 +1102,49 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->has_wait_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
+        ctx->current_scene_auto_fade = 0;
+        ctx->current_scene_auto_fade_speed = 1;
+        ctx->current_scene_manual_fade = 0;
+
+        if (is_scene_init || is_actor_start) {
+            char mode[16] = "";
+            if (!gbs_json_document_read_string(event->document, "/spriteMode",
+                                               mode, sizeof(mode)))
+                snprintf(mode, sizeof(mode), "%s", ctx->default_sprite_mode[0]
+                         ? ctx->default_sprite_mode : "8x16");
+            if (strcmp(mode, "8x8") != 0 && strcmp(mode, "8x16") != 0) {
+                snprintf(ctx->error, sizeof(ctx->error), "Scene has an unsupported sprite mode");
+                return 0;
+            }
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_%s\n", mode)) {
+                snprintf(ctx->error, sizeof(ctx->error), "Could not prepend scene sprite mode");
+                return 0;
+            }
+
+            GbsJsonValueType fade_type =
+                gbs_json_document_value_type(event->document, "/autoFadeSpeed");
+            if (fade_type == GBS_JSON_NULL) {
+                ctx->current_scene_auto_fade = 0;
+            } else if (fade_type == GBS_JSON_NUMBER) {
+                double fade = 1.0;
+                if (!gbs_json_document_read_number(event->document, "/autoFadeSpeed", &fade) ||
+                    floor(fade) != fade || fade < 0 || fade > 6) {
+                    snprintf(ctx->error, sizeof(ctx->error), "Scene automatic fade speed is invalid");
+                    return 0;
+                }
+                ctx->current_scene_auto_fade = 1;
+                ctx->current_scene_auto_fade_speed = (int)fade;
+            } else {
+                /* GB Studio's default is 1 when older resources omit this field. */
+                ctx->current_scene_auto_fade = 1;
+                ctx->current_scene_auto_fade_speed = 1;
+            }
+        }
     }
+
+    if (strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+        (is_scene_init || ctx->current_scene_auto_fade))
+        ctx->current_scene_manual_fade = 1;
 
     if (!compile_event(ctx, event)) {
         if (!ctx->error[0])
@@ -1026,6 +1178,14 @@ int gbs_compile_project_scripts(const char *project_root,
 
     ScContext context;
     memset(&context, 0, sizeof(context));
+    snprintf(context.default_sprite_mode, sizeof(context.default_sprite_mode), "8x16");
+    char settings_path[SC_PATH_CAP];
+    if (snprintf(settings_path, sizeof(settings_path), "%s/project/settings.gbsres",
+                 project_root) < (int)sizeof(settings_path)) {
+        (void)gbs_json_read_string(settings_path, "spriteMode",
+                                   context.default_sprite_mode,
+                                   sizeof(context.default_sprite_mode));
+    }
     int root_len = snprintf(context.build_root, sizeof(context.build_root), "%s", build_root);
     if (root_len < 0 || (size_t)root_len >= sizeof(context.build_root)) {
         free(project);
@@ -1044,10 +1204,11 @@ int gbs_compile_project_scripts(const char *project_root,
     GbsProjectScriptWalkStats stats;
     int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
     int output_ok = walk_ok && output_script(&context);
-    int globals_ok = output_ok && write_global_tables(&context);
+    int scene_init_ok = output_ok && compile_empty_scene_initializers(project, &context);
+    int globals_ok = scene_init_ok && write_global_tables(&context);
     report->scripts_total = stats.script_count;
     report->scripts_compiled = context.compiled_count;
-    if (!walk_ok || !output_ok || !globals_ok || stats.truncated || stats.invalid_event_count ||
+    if (!walk_ok || !output_ok || !scene_init_ok || !globals_ok || stats.truncated || stats.invalid_event_count ||
         stats.malformed_field_count || stats.unresolved_custom_event_count) {
         report->scripts_failed = 1;
         set_error(error, error_capacity,

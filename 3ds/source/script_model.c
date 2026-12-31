@@ -318,8 +318,13 @@ int gbs_project_script_walk(const GbsProject *project,
                             GbsProjectScriptEventVisitor visitor,
                             void *context,
                             GbsProjectScriptWalkStats *stats) {
-    static const char *const scene_keys[] = {
-        "script", "playerHit1Script", "playerHit2Script", "playerHit3Script"
+    static const char *const scene_start_keys[] = { "script" };
+    static const char *const scene_hit_keys[] = {
+        "playerHit1Script", "playerHit2Script", "playerHit3Script"
+    };
+    static const char *const actor_start_keys[] = { "startScript" };
+    static const char *const actor_other_keys[] = {
+        "script", "updateScript", "hit1Script", "hit2Script", "hit3Script"
     };
     static const char *const actor_keys[] = {
         "script", "startScript", "updateScript",
@@ -343,8 +348,8 @@ int gbs_project_script_walk(const GbsProject *project,
         size_t key_count = 0;
         if (strcmp(resource->type, "scene") == 0) {
             owner_type = "scene";
-            keys = scene_keys;
-            key_count = sizeof(scene_keys) / sizeof(scene_keys[0]);
+            keys = scene_start_keys;
+            key_count = sizeof(scene_start_keys) / sizeof(scene_start_keys[0]);
         } else if (strcmp(resource->type, "actor") == 0 ||
                    strcmp(resource->type, "actorPrefab") == 0) {
             owner_type = strcmp(resource->type, "actor") == 0 ? "actor" : "actorPrefab";
@@ -372,14 +377,29 @@ int gbs_project_script_walk(const GbsProject *project,
 
         int ok = 1;
         if (strcmp(resource->type, "scene") == 0) {
-            ok = walk_resource_fields(
-                project, resource, &document, owner_type,
-                resource->id, resource->name, keys, key_count, "",
-                (size_t)-1, visitor, context, stats);
+            /* GB Studio concatenates actor start scripts before the scene script. */
+            ok = walk_embedded_entities(
+                project, resource, &document, "actors", "actor",
+                actor_start_keys, sizeof(actor_start_keys) / sizeof(actor_start_keys[0]),
+                visitor, context, stats);
+            if (ok && !stats->aborted && !stats->truncated) {
+                ok = walk_resource_fields(
+                    project, resource, &document, owner_type,
+                    resource->id, resource->name,
+                    scene_start_keys, sizeof(scene_start_keys) / sizeof(scene_start_keys[0]),
+                    "", (size_t)-1, visitor, context, stats);
+            }
+            if (ok && !stats->aborted && !stats->truncated) {
+                ok = walk_resource_fields(
+                    project, resource, &document, owner_type,
+                    resource->id, resource->name,
+                    scene_hit_keys, sizeof(scene_hit_keys) / sizeof(scene_hit_keys[0]),
+                    "", (size_t)-1, visitor, context, stats);
+            }
             if (ok && !stats->aborted && !stats->truncated) {
                 ok = walk_embedded_entities(
                     project, resource, &document, "actors", "actor",
-                    actor_keys, sizeof(actor_keys) / sizeof(actor_keys[0]),
+                    actor_other_keys, sizeof(actor_other_keys) / sizeof(actor_other_keys[0]),
                     visitor, context, stats);
             }
             if (ok && !stats->aborted && !stats->truncated) {
