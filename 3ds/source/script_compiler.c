@@ -1211,29 +1211,40 @@ static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
     else if(!strcmp(operation,"div"))op=".DIV";
     else if(!strcmp(operation,"mod"))op=".MOD";
     if(!op){snprintf(ctx->error,sizeof(ctx->error),"Variable math operation '%s' is not supported",operation);return 0;}
+
+    char source[SC_TEXT_CAP]="";
+    double constant=0;
+    int operand_kind=0;
+    if(!strcmp(other,"var")){
+        char id[GBS_MODEL_TEXT_CAP]="";
+        if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+           !resolve_variable(ctx,id,source,sizeof(source)))return 0;
+        operand_kind=1;
+    }else if(!strcmp(other,"true")){constant=1;operand_kind=2;}
+    else if(!strcmp(other,"false")){constant=0;operand_kind=2;}
+    else if(!strcmp(other,"val")){
+        char pointer[GBS_SCRIPT_MAX_PATH];
+        if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+           !gbs_json_document_read_number(event->document,pointer,&constant)||
+           floor(constant)!=constant||constant<-32768||constant>32767){
+            snprintf(ctx->error,sizeof(ctx->error),"Variable math operand must be an integer from -32768 to 32767");return 0;
+        }
+        /* GB Studio treats an integer zero operand as a no-op. */
+        if(constant==0)return 1;
+        operand_kind=2;
+    }else{
+        snprintf(ctx->error,sizeof(ctx->error),"Variable math operand '%s' is not supported",other);return 0;
+    }
+
     int clamp=0;char pointer[GBS_SCRIPT_MAX_PATH];
     if(args_pointer(pointer,sizeof(pointer),event,"clamp"))
         (void)gbs_json_document_read_boolean(event->document,pointer,&clamp);
     if(clamp&&!buffer_append(&ctx->body,"            .R_INT16 0\n            .R_INT16 255\n"))return 0;
     if(!buffer_append(&ctx->body,"            .R_REF %s\n",destination))return 0;
-    if(!strcmp(other,"var")){
-        char id[GBS_MODEL_TEXT_CAP]="",value[SC_TEXT_CAP]="";
-        if(!read_argument_string(event,"vectorY",id,sizeof(id))||
-           !resolve_variable(ctx,id,value,sizeof(value)))return 0;
-        if(!buffer_append(&ctx->body,"            .R_REF %s\n",value))return 0;
-    }else if(!strcmp(other,"true")||!strcmp(other,"false")){
-        if(!buffer_append(&ctx->body,"            .R_INT16 %d\n",!strcmp(other,"true")?1:0))return 0;
-    }else if(!strcmp(other,"val")){
-        double value=0;
-        if(!args_pointer(pointer,sizeof(pointer),event,"value")||
-           !gbs_json_document_read_number(event->document,pointer,&value)||
-           floor(value)!=value||value<-32768||value>32767){
-            snprintf(ctx->error,sizeof(ctx->error),"Variable math operand must be an integer from -32768 to 32767");return 0;
-        }
-        if(value==0)return 1;
-        if(!buffer_append(&ctx->body,"            .R_INT16 %.0f\n",value))return 0;
+    if(operand_kind==1){
+        if(!buffer_append(&ctx->body,"            .R_REF %s\n",source))return 0;
     }else{
-        snprintf(ctx->error,sizeof(ctx->error),"Variable math operand '%s' is not supported",other);return 0;
+        if(!buffer_append(&ctx->body,"            .R_INT16 %.0f\n",constant))return 0;
     }
     if(!buffer_append(&ctx->body,"            .R_OPERATOR %s\n",op))return 0;
     if(clamp&&!buffer_append(&ctx->body,"            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n"))return 0;
