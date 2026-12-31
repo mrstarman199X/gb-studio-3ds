@@ -22,6 +22,11 @@ typedef struct {
     uint8_t pixels[64];
 } GbsFontGlyph;
 
+typedef struct {
+    uint32_t hash;
+    uint16_t index_plus_one;
+} GbsFontHashEntry;
+
 static void font_error(char *out, size_t cap, const char *message) {
     if (out && cap) snprintf(out, cap, "%s", message ? message : "Font compiler error");
 }
@@ -169,6 +174,17 @@ static void build_glyph(const uint8_t *image, unsigned image_width,
     }
 }
 
+static uint32_t font_glyph_hash(const GbsFontGlyph *glyph) {
+    uint32_t hash = 2166136261u;
+    hash ^= glyph->width;
+    hash *= 16777619u;
+    for (size_t i = 0; i < sizeof(glyph->pixels); i++) {
+        hash ^= glyph->pixels[i];
+        hash *= 16777619u;
+    }
+    return hash ? hash : 1u;
+}
+
 static int glyph_equal(const GbsFontGlyph *a, const GbsFontGlyph *b) {
     return a->width == b->width &&
            memcmp(a->pixels, b->pixels, sizeof(a->pixels)) == 0;
@@ -217,13 +233,20 @@ static void apply_font_table_overrides(const char *metadata_path,
                                        char *error, size_t error_capacity) {
     GbsJsonDocument document;
     if (!gbs_json_document_open(&document, metadata_path)) return;
-    if (gbs_json_document_value_type(&document, "/table") != GBS_JSON_OBJECT) {
-        gbs_json_document_close(&document);
-        return;
-    }
-
+    GbsJsonValueType table_type =
+        gbs_json_document_value_type(&document, "/table");
     size_t count = 0;
-    if (!gbs_json_document_object_length(&document, "/table", &count)) {
+    if (table_type == GBS_JSON_OBJECT) {
+        if (!gbs_json_document_object_length(&document, "/table", &count)) {
+            gbs_json_document_close(&document);
+            return;
+        }
+    } else if (table_type == GBS_JSON_ARRAY) {
+        if (!gbs_json_document_array_length(&document, "/table", &count)) {
+            gbs_json_document_close(&document);
+            return;
+        }
+    } else {
         gbs_json_document_close(&document);
         return;
     }
@@ -242,8 +265,13 @@ static void apply_font_table_overrides(const char *metadata_path,
     for (size_t i = 0; i < count; i++) {
         char key[32], pointer[256];
         int value = 0;
-        if (!gbs_json_document_object_read_key(
-                &document, "/table", i, key, sizeof(key))) continue;
+        if (table_type == GBS_JSON_OBJECT) {
+            if (!gbs_json_document_object_read_key(
+                    &document, "/table", i, key, sizeof(key))) continue;
+        } else {
+            int key_length = snprintf(key, sizeof(key), "%lu", (unsigned long)i);
+            if (key_length < 0 || (size_t)key_length >= sizeof(key)) continue;
+        }
         unsigned character = first_utf8_codepoint(key);
         if (character >= 256u) continue;
         if (!append_pointer_segment(pointer, sizeof(pointer), "/table", key) ||
@@ -371,10 +399,7 @@ static int write_font_outputs(const char *build_root, const char *symbol,
     free(bitmap_data);
 
     if (ok) {
-        unsigned flags = 1u; /* FONT_RECODE */
-        if (variable_width) flags |= 2u; /* FONT_VWF */
-        if (variable_width && one_bit) flags |= 4u; /* FONT_VWF_1BIT */
-        if (fprintf(source,
+            if (fprintf(source,
                     "BANKREF(%s)\n"
                     "const font_desc_t %s = {\n"
                     "    %s,\n"
@@ -390,7 +415,6 @@ static int write_font_outputs(const char *build_root, const char *symbol,
                     table_symbol,
                     variable_width ? widths_symbol : "NULL",
                     bitmap_symbol) < 0) ok = 0;
-        (void)flags;
     }
     if (fclose(source) != 0) ok = 0;
     if (!ok) {
@@ -504,6 +528,16 @@ static int compile_one_font(const GbsProject *project,
 
     size_t unique_count = 0;
     size_t table_prefix = tiles_high < 16u ? 32u : 0u;
+    size_t hash_capacity = 1;
+    while (hash_capacity < char_count * 2u) hash_capacity <<= 1;
+    GbsFontHashEntry *lookup =
+        (GbsFontHashEntry *)calloc(hash_capacity, sizeof(GbsFontHashEntry));
+    if (!lookup) {
+        free(unique); free(table); free(pixels);
+        font_error(error, error_capacity, "Not enough memory to deduplicate font glyphs");
+        return 0;
+    }
+    size_t hash_mask = hash_capacity - 1u;
     int variable_width = 0;
     int one_bit = 1;
     for (unsigned ty = 0; ty < tiles_high; ty++) {
@@ -512,17 +546,34 @@ static int compile_one_font(const GbsProject *project,
             memset(&glyph, 0, sizeof(glyph));
             build_glyph(pixels, image_width, tx, ty, &glyph, &one_bit);
             if (glyph.width < 8u) variable_width = 1;
+            uint32_t hash = font_glyph_hash(&glyph);
+            size_t slot = ((size_t)(hash * 2654435761u)) & hash_mask;
             size_t found = unique_count;
-            for (size_t i = 0; i < unique_count; i++) {
-                if (glyph_equal(&glyph, &unique[i])) {
-                    found = i;
+            while (lookup[slot].index_plus_one) {
+                size_t candidate = (size_t)lookup[slot].index_plus_one - 1u;
+                if (lookup[slot].hash == hash &&
+                    glyph_equal(&glyph, &unique[candidate])) {
+                    found = candidate;
                     break;
                 }
+                slot = (slot + 1u) & hash_mask;
             }
-            if (found == unique_count) unique[unique_count++] = glyph;
+            if (found == unique_count) {
+                if (unique_count >= 256u) {
+                    free(lookup); free(unique); free(table); free(pixels);
+                    font_error(error, error_capacity,
+                               "Font contains more than 256 unique glyphs; GBVM font lookup entries are one byte");
+                    return 0;
+                }
+                unique[unique_count] = glyph;
+                lookup[slot].hash = hash;
+                lookup[slot].index_plus_one = (uint16_t)(unique_count + 1u);
+                unique_count++;
+            }
             table[table_prefix + (size_t)ty * tiles_wide + tx] = (uint8_t)found;
         }
     }
+    free(lookup);
     free(pixels);
 
     char metadata_path[FONT_PATH_CAP];
