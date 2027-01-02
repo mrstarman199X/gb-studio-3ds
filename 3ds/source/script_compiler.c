@@ -1359,6 +1359,2544 @@ static int emit_script_value_rpn(ScContext *ctx,
     return buffer_append(&ctx->body, "            .R_OPERATOR %s\n", operator);
 }
 
+typedef struct {
+    ScContext *ctx;
+    const char *text;
+    size_t position;
+    int emit;
+} ScExpressionParser;
+
+static void expression_skip_space(ScExpressionParser *parser) {
+    while (parser->text[parser->position] &&
+           isspace((unsigned char)parser->text[parser->position]))
+        parser->position++;
+}
+
+static int expression_emit(ScExpressionParser *parser, const char *operation) {
+    return !parser->emit ||
+           buffer_append(&parser->ctx->body, "            .R_OPERATOR %s\n", operation);
+}
+
+static int expression_parse_or(ScExpressionParser *parser);
+
+static int expression_parse_primary(ScExpressionParser *parser) {
+    expression_skip_space(parser);
+    char ch = parser->text[parser->position];
+    if (ch == '(') {
+        parser->position++;
+        if (!expression_parse_or(parser)) return 0;
+        expression_skip_space(parser);
+        if (parser->text[parser->position] != ')') {
+            snprintf(parser->ctx->error, sizeof(parser->ctx->error),
+                     "Expression is missing a closing parenthesis");
+            return 0;
+        }
+        parser->position++;
+        return 1;
+    }
+    if (ch == '
+                                        const GbsScriptEvent *event,
+                                        const char *value_pointer,
+                                        const char *destination_symbol) {
+    size_t initial_length = ctx->body.length;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, value_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET %s\n"
+            "            .R_STOP\n", destination_symbol)) {
+        /* Drop the incomplete RPN block so no malformed assembly is retained. */
+        ctx->body.length = initial_length;
+        if (ctx->body.data) ctx->body.data[initial_length] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+static int compile_variable_set(ScContext *ctx, const GbsScriptEvent *event) {
+    char destination_id[GBS_MODEL_TEXT_CAP] = "";
+    char destination[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "variable", destination_id,
+                              sizeof(destination_id)) ||
+        !resolve_variable(ctx, destination_id, destination, sizeof(destination))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE has an invalid destination variable");
+        return 0;
+    }
+
+    char value_pointer[GBS_SCRIPT_MAX_PATH], value_type[32] = "";
+    if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE value path is too long");
+        return 0;
+    }
+    GbsJsonValueType json_type =
+        gbs_json_document_value_type(event->document, value_pointer);
+    if (json_type == GBS_JSON_NUMBER) {
+        double value = 0;
+        if (!gbs_json_document_read_number(event->document, value_pointer, &value) ||
+            floor(value) != value || value < -32768 || value > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE requires an integer value from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %.0f\n", destination, value);
+    }
+    if (json_type != GBS_JSON_OBJECT) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "EVENT_SET_VALUE expects a GB Studio ScriptValue object");
+        return 0;
+    }
+
+    char type_pointer[GBS_SCRIPT_MAX_PATH], raw_value_pointer[GBS_SCRIPT_MAX_PATH];
+    char raw_value[GBS_MODEL_TEXT_CAP] = "";
+    if (!append_pointer(type_pointer, sizeof(type_pointer), value_pointer, "type") ||
+        !gbs_json_document_read_string(event->document, type_pointer,
+                                       value_type, sizeof(value_type)) ||
+        !append_pointer(raw_value_pointer, sizeof(raw_value_pointer),
+                        value_pointer, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is malformed");
+        return 0;
+    }
+
+    if (strcmp(value_type, "number") == 0) {
+        double value = 0;
+        if (!gbs_json_document_read_number(event->document, raw_value_pointer, &value) ||
+            floor(value) != value || value < -32768 || value > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE number must be an integer from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %.0f\n", destination, value);
+    }
+    if (strcmp(value_type, "true") == 0)
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, 1\n", destination);
+    if (strcmp(value_type, "false") == 0)
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, 0\n", destination);
+
+    /* Arithmetic ScriptValues are JSON objects, not string-valued leaves.
+       Compile them through the recursive GBVM RPN emitter before attempting
+       to read the leaf "value" field. */
+    if (strcmp(value_type, "add") == 0 ||
+        strcmp(value_type, "sub") == 0 ||
+        strcmp(value_type, "mul") == 0 ||
+        strcmp(value_type, "div") == 0 ||
+        strcmp(value_type, "mod") == 0) {
+        return emit_script_value_assignment(ctx, event, value_pointer, destination);
+    }
+
+    if (!gbs_json_document_read_string(event->document, raw_value_pointer,
+                                       raw_value, sizeof(raw_value))) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is missing its value");
+        return 0;
+    }
+    if (strcmp(value_type, "variable") == 0) {
+        char source[SC_TEXT_CAP];
+        if (!resolve_variable(ctx, raw_value, source, sizeof(source))) return 0;
+        return buffer_append(&ctx->body, "        VM_SET %s, %s\n", destination, source);
+    }
+    if (strcmp(value_type, "constant") == 0) {
+        char constant[SC_TEXT_CAP];
+        if (!resolve_constant(ctx, raw_value, constant, sizeof(constant))) return 0;
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %s\n", destination, constant);
+    }
+
+    snprintf(ctx->error, sizeof(ctx->error),
+             "EVENT_SET_VALUE ScriptValue type '%s' needs the unported GB Studio expression compiler",
+             value_type);
+    return 0;
+}
+
+static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
+    char destination_id[GBS_MODEL_TEXT_CAP] = "", destination[SC_TEXT_CAP] = "";
+    char operation[16] = "set", other[16] = "true";
+    if (!read_argument_string(event,"vectorX",destination_id,sizeof(destination_id)) ||
+        !resolve_variable(ctx,destination_id,destination,sizeof(destination))) {
+        if(!ctx->error[0])snprintf(ctx->error,sizeof(ctx->error),"Variable math has an invalid destination");
+        return 0;
+    }
+    (void)read_argument_string(event,"operation",operation,sizeof(operation));
+    (void)read_argument_string(event,"other",other,sizeof(other));
+    if (!strcmp(other, "rnd")) {
+        char min_pointer[GBS_SCRIPT_MAX_PATH], max_pointer[GBS_SCRIPT_MAX_PATH];
+        double minimum = 0, maximum = 0;
+        if (!args_pointer(min_pointer, sizeof(min_pointer), event, "minValue") ||
+            !args_pointer(max_pointer, sizeof(max_pointer), event, "maxValue") ||
+            !gbs_json_document_read_number(event->document, min_pointer, &minimum) ||
+            !gbs_json_document_read_number(event->document, max_pointer, &maximum) ||
+            floor(minimum) != minimum || floor(maximum) != maximum ||
+            minimum < -32768 || minimum > 32767 ||
+            maximum < minimum || maximum > 32767 ||
+            maximum - minimum > 32767) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random assignment/operation needs valid integer min/max bounds with a range no larger than 32767");
+            return 0;
+        }
+        unsigned range = (unsigned)(maximum - minimum + 1);
+        if (strcmp(operation, "set") == 0)
+            return buffer_append(&ctx->body, "        VM_RAND %s, %.0f, %u\n",
+                                 destination, minimum, range);
+
+        const char *random_op = NULL;
+        if (!strcmp(operation, "add")) random_op = ".ADD";
+        else if (!strcmp(operation, "sub")) random_op = ".SUB";
+        else if (!strcmp(operation, "mul")) random_op = ".MUL";
+        else if (!strcmp(operation, "div")) random_op = ".DIV";
+        else if (!strcmp(operation, "mod")) random_op = ".MOD";
+        if (!random_op) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random variable math operation '%s' is not supported", operation);
+            return 0;
+        }
+        int clamp = 0;
+        char clamp_pointer[GBS_SCRIPT_MAX_PATH];
+        if (args_pointer(clamp_pointer, sizeof(clamp_pointer), event, "clamp"))
+            (void)gbs_json_document_read_boolean(event->document, clamp_pointer, &clamp);
+        ctx->has_random_local = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_RAND .LOCAL_TMP0_RAND, %.0f, %u\n", minimum, range))
+            return 0;
+        if (clamp && !buffer_append(&ctx->body,
+            "            .R_INT16 0\n            .R_INT16 255\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            "            .R_REF %s\n"
+            "            .R_REF .LOCAL_TMP0_RAND\n"
+            "            .R_OPERATOR %s\n", destination, random_op)) return 0;
+        if (clamp && !buffer_append(&ctx->body,
+            "            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n")) return 0;
+        return buffer_append(&ctx->body,
+            "            .R_REF_SET %s\n"
+            "            .R_STOP\n"
+            "        VM_RPN\n", destination);
+    }
+    if(!strcmp(operation,"set")){
+        if(!strcmp(other,"var")){
+            char id[GBS_MODEL_TEXT_CAP]="",value[SC_TEXT_CAP]="";
+            if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+               !resolve_variable(ctx,id,value,sizeof(value)))return 0;
+            return buffer_append(&ctx->body,"        VM_SET %s, %s\n",destination,value);
+        }
+        if(!strcmp(other,"true"))return buffer_append(&ctx->body,"        VM_SET_CONST %s, 1\n",destination);
+        if(!strcmp(other,"false"))return buffer_append(&ctx->body,"        VM_SET_CONST %s, 0\n",destination);
+        if(!strcmp(other,"val")){
+            char pointer[GBS_SCRIPT_MAX_PATH];double value=0;
+            if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+               !gbs_json_document_read_number(event->document,pointer,&value)||
+               floor(value)!=value||value<-32768||value>32767){
+                snprintf(ctx->error,sizeof(ctx->error),"Variable set value must be an integer from -32768 to 32767");return 0;
+            }
+            return buffer_append(&ctx->body,"        VM_SET_CONST %s, %.0f\n",destination,value);
+        }
+        snprintf(ctx->error,sizeof(ctx->error),"Variable set operand '%s' is not supported",other);return 0;
+    }
+    const char *op=NULL;
+    if(!strcmp(operation,"add"))op=".ADD";
+    else if(!strcmp(operation,"sub"))op=".SUB";
+    else if(!strcmp(operation,"mul"))op=".MUL";
+    else if(!strcmp(operation,"div"))op=".DIV";
+    else if(!strcmp(operation,"mod"))op=".MOD";
+    if(!op){snprintf(ctx->error,sizeof(ctx->error),"Variable math operation '%s' is not supported",operation);return 0;}
+
+    char source[SC_TEXT_CAP]="";
+    double constant=0;
+    int operand_kind=0;
+    if(!strcmp(other,"var")){
+        char id[GBS_MODEL_TEXT_CAP]="";
+        if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+           !resolve_variable(ctx,id,source,sizeof(source)))return 0;
+        operand_kind=1;
+    }else if(!strcmp(other,"true")){constant=1;operand_kind=2;}
+    else if(!strcmp(other,"false")){constant=0;operand_kind=2;}
+    else if(!strcmp(other,"val")){
+        char pointer[GBS_SCRIPT_MAX_PATH];
+        if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+           !gbs_json_document_read_number(event->document,pointer,&constant)||
+           floor(constant)!=constant||constant<-32768||constant>32767){
+            snprintf(ctx->error,sizeof(ctx->error),"Variable math operand must be an integer from -32768 to 32767");return 0;
+        }
+        /* GB Studio treats an integer zero operand as a no-op. */
+        if(constant==0)return 1;
+        operand_kind=2;
+    }else{
+        snprintf(ctx->error,sizeof(ctx->error),"Variable math operand '%s' is not supported",other);return 0;
+    }
+
+    int clamp=0;char pointer[GBS_SCRIPT_MAX_PATH];
+    if(args_pointer(pointer,sizeof(pointer),event,"clamp"))
+        (void)gbs_json_document_read_boolean(event->document,pointer,&clamp);
+    if(clamp&&!buffer_append(&ctx->body,"            .R_INT16 0\n            .R_INT16 255\n"))return 0;
+    if(!buffer_append(&ctx->body,"            .R_REF %s\n",destination))return 0;
+    if(operand_kind==1){
+        if(!buffer_append(&ctx->body,"            .R_REF %s\n",source))return 0;
+    }else{
+        if(!buffer_append(&ctx->body,"            .R_INT16 %.0f\n",constant))return 0;
+    }
+    if(!buffer_append(&ctx->body,"            .R_OPERATOR %s\n",op))return 0;
+    if(clamp&&!buffer_append(&ctx->body,"            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n"))return 0;
+    return buffer_append(&ctx->body,
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",destination);
+}
+
+static int compile_variable_flags(ScContext *ctx, const GbsScriptEvent *event,
+                                  int mode) {
+    char id[GBS_MODEL_TEXT_CAP]="",variable[SC_TEXT_CAP]="";
+    if(!read_argument_string(event,"variable",id,sizeof(id))||
+       !resolve_variable(ctx,id,variable,sizeof(variable))){
+        if(!ctx->error[0])snprintf(ctx->error,sizeof(ctx->error),"Flag event has an invalid variable");
+        return 0;
+    }
+    unsigned mask=0;
+    for(unsigned i=0;i<16;i++){
+        char key[16],pointer[GBS_SCRIPT_MAX_PATH];int enabled=0;
+        snprintf(key,sizeof(key),"flag%u",i+1u);
+        if(!args_pointer(pointer,sizeof(pointer),event,key))return 0;
+        (void)gbs_json_document_read_boolean(event->document,pointer,&enabled);
+        if(enabled)mask|=1u<<i;
+    }
+    if (mode == 2)
+        return buffer_append(&ctx->body,
+            "        VM_SET_CONST %s, %u\n", variable, mask);
+    if (mode == 1) return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT16 -1\n"
+        "            .R_INT16 %u\n"
+        "            .R_OPERATOR .B_XOR\n"
+        "            .R_OPERATOR .B_AND\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",variable,mask,variable);
+    return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT16 %u\n"
+        "            .R_OPERATOR .B_OR\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",variable,mask,variable);
+}
+
+static int reserve_all_global_variables(ScContext *ctx) {
+    for (size_t i = 0; i < ctx->variable_count; i++) {
+        ScVariable *variable = &ctx->variables[i];
+        /* Entity-local variables are stored in per-entity memory, not the
+           global variable block cleared by EVENT_RESET_VARIABLES. */
+        if (strstr(variable->id, "__L") != NULL || variable->used) continue;
+        size_t allocation = variable->length ? variable->length : 1u;
+        if (allocation > 256u || ctx->next_variable_offset > 256u - allocation) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Project global variables exceed GB Studio's 256-byte global variable area");
+            return 0;
+        }
+        variable->used = 1;
+        variable->offset = ctx->next_variable_offset;
+        ctx->next_variable_offset += allocation;
+    }
+    return 1;
+}
+
+static int compile_variables_reset(ScContext *ctx) {
+    if (!reserve_all_global_variables(ctx)) return 0;
+    /* GB Studio clears the complete global variable block, including unused
+       gaps and arrays, rather than issuing one assignment per variable. */
+    return buffer_append(&ctx->body,
+                         "        VM_MEMSET 0, 0, MAX_GLOBAL_VARS\n");
+}
+
+static int close_conditional_frame(ScContext *ctx) {
+    if (!ctx->conditional_depth) return 1;
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_loop == 2) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n", frame->true_label, frame->end_label)) return 0;
+        ctx->conditional_depth--;
+        return 1;
+    }
+    if (frame->is_loop) {
+        if (!buffer_append(&ctx->body,
+            "        VM_IDLE\n"
+            "        VM_JUMP %s$\n", frame->true_label)) return 0;
+        ctx->conditional_depth--;
+        return 1;
+    }
+    if (frame->true_branch_started) {
+        if (!frame->false_branch_started) {
+            if (!buffer_append(&ctx->body, "%s$:\n", frame->false_label)) return 0;
+        }
+        if (!buffer_append(&ctx->body, "%s$:\n", frame->end_label)) return 0;
+    } else {
+        /* With no true branch, false events are emitted first. The condition
+           jumps over them to the empty true branch at the end. */
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n"
+            "%s$:\n", frame->end_label, frame->true_label, frame->end_label)) return 0;
+    }
+    ctx->conditional_depth--;
+    return 1;
+}
+
+static int prepare_conditional_child(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    while (ctx->conditional_depth &&
+           ctx->conditional_stack[ctx->conditional_depth - 1u].parent_depth >= event->depth) {
+        if (!close_conditional_frame(ctx)) return 0;
+    }
+    if (!ctx->conditional_depth) return 1;
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_loop || event->depth != frame->parent_depth + 1u) return 1;
+    if (strcmp(event->branch, "true") == 0 && !frame->true_branch_started) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n", frame->false_label, frame->true_label)) return 0;
+        frame->true_branch_started = 1;
+    } else if (strcmp(event->branch, "false") == 0 && !frame->false_branch_started) {
+        if (frame->true_branch_started) {
+            if (!buffer_append(&ctx->body,
+                "        VM_JUMP %s$\n"
+                "%s$:\n", frame->end_label, frame->false_label)) return 0;
+        }
+        frame->false_branch_started = 1;
+    }
+    return 1;
+}
+
+static int compile_if_value(ScContext *ctx, const GbsScriptEvent *event) {
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    char operation[16] = "==", pointer[GBS_SCRIPT_MAX_PATH];
+    double comparator = 0.0;
+    if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "operator") ||
+        !gbs_json_document_read_string(event->document, pointer, operation, sizeof(operation))) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable comparison event is malformed");
+        return 0;
+    }
+    if (!args_pointer(pointer, sizeof(pointer), event, "comparator") ||
+        !gbs_json_document_read_number(event->document, pointer, &comparator) ||
+        floor(comparator) != comparator || comparator < -32768 || comparator > 32767) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable comparison value must be an integer from -32768 to 32767");
+        return 0;
+    }
+    const char *op = NULL;
+    if (!strcmp(operation, "==")) op = ".EQ";
+    else if (!strcmp(operation, "!=")) op = ".NE";
+    else if (!strcmp(operation, "<")) op = ".LT";
+    else if (!strcmp(operation, ">")) op = ".GT";
+    else if (!strcmp(operation, "<=")) op = ".LTE";
+    else if (!strcmp(operation, ">=")) op = ".GTE";
+    if (!op) {
+        snprintf(ctx->error, sizeof(ctx->error), "Unsupported variable comparison operator '%s'", operation);
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, %.0f, %s$, 0\n",
+                         op, variable, comparator, frame->true_label);
+}
+
+static int compile_if_input(ScContext *ctx, const GbsScriptEvent *event) {
+    static const struct { const char *name; unsigned mask; } keys[] = {
+        {"left", 0x02}, {"right", 0x01}, {"up", 0x04}, {"down", 0x08},
+        {"a", 0x10}, {"b", 0x20}, {"select", 0x40}, {"start", 0x80}
+    };
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    size_t count = 0;
+    unsigned mask = 0;
+    if (!args_pointer(pointer, sizeof(pointer), event, "input") ||
+        !gbs_json_document_array_length(event->document, pointer, &count) ||
+        count > 8u) {
+        snprintf(ctx->error, sizeof(ctx->error), "Input condition has an invalid button list");
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        char item_pointer[GBS_SCRIPT_MAX_PATH], name[16] = "";
+        if (!append_index(item_pointer, sizeof(item_pointer), pointer, i) ||
+            !gbs_json_document_read_string(event->document, item_pointer, name, sizeof(name))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Input condition contains an invalid button name");
+            return 0;
+        }
+        int found = 0;
+        for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+            if (strcmp(name, keys[k].name) == 0) {
+                mask |= keys[k].mask;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported input button '%s'", name);
+            return 0;
+        }
+    }
+    if (!mask) mask = 255u;
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    ctx->has_random_local = 1;
+    return buffer_append(&ctx->body,
+        "        VM_GET_INT8 .LOCAL_TMP0_RAND, ^/(_joypads + 1)/\n"
+        "        VM_RPN\n"
+        "            .R_REF .LOCAL_TMP0_RAND\n"
+        "            .R_INT8 %u\n"
+        "            .R_OPERATOR .B_AND\n"
+        "            .R_STOP\n"
+        "        VM_IF_CONST .NE, .ARG0, 0, %s$, 1\n",
+        mask, frame->true_label);
+}
+
+static int compile_if_variable_compare(ScContext *ctx, const GbsScriptEvent *event) {
+    char left_id[GBS_MODEL_TEXT_CAP] = "", right_id[GBS_MODEL_TEXT_CAP] = "";
+    char left[SC_TEXT_CAP] = "", right[SC_TEXT_CAP] = "";
+    char operation[16] = "==", pointer[GBS_SCRIPT_MAX_PATH];
+    if (!read_argument_string(event, "vectorX", left_id, sizeof(left_id)) ||
+        !read_argument_string(event, "vectorY", right_id, sizeof(right_id)) ||
+        !resolve_variable(ctx, left_id, left, sizeof(left)) ||
+        !resolve_variable(ctx, right_id, right, sizeof(right)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "operator") ||
+        !gbs_json_document_read_string(event->document, pointer, operation, sizeof(operation))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Variable-to-variable comparison is malformed");
+        return 0;
+    }
+    const char *op = NULL;
+    if (!strcmp(operation, "==")) op = ".EQ";
+    else if (!strcmp(operation, "!=")) op = ".NE";
+    else if (!strcmp(operation, "<")) op = ".LT";
+    else if (!strcmp(operation, ">")) op = ".GT";
+    else if (!strcmp(operation, "<=")) op = ".LTE";
+    else if (!strcmp(operation, ">=")) op = ".GTE";
+    if (!op) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Unsupported variable comparison operator '%s'", operation);
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF %s, %s, %s, %s$, 0\n",
+                         op, left, right, frame->true_label);
+}
+
+static int compile_event_loop_while(ScContext *ctx,
+                                    const GbsScriptEvent *event) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    if (!args_pointer(pointer, sizeof(pointer), event, "condition")) {
+        snprintf(ctx->error, sizeof(ctx->error), "While-loop condition path is too long");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_loop = 2;
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "WHILE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "WHILE_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "While-loop label is too long");
+        return 0;
+    }
+    ctx->has_random_local = 1;
+    return buffer_append(&ctx->body, "%s$:\n        VM_RPN\n", frame->true_label) &&
+           emit_script_value_rpn(ctx, event->document, pointer, 0u) &&
+           buffer_append(&ctx->body,
+               "            .R_STOP\n"
+               "        VM_IF_CONST .EQ, .ARG0, 0, %s$, 1\n",
+               frame->end_label);
+}
+
+static int compile_event_loop(ScContext *ctx,
+                                  const GbsScriptEvent *event) {
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_loop = 1;
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label),
+                 "LOOP_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "%s$:\n", frame->true_label);
+}
+
+static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
+                               int invert) {
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Conditional event has an invalid variable");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label),
+                 "IF_TRUE_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label),
+                 "IF_FALSE_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label),
+                 "IF_END_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, 0, %s$, 0\n",
+                         invert ? ".EQ" : ".NE", variable, frame->true_label);
+}
+
+static int finish_conditionals(ScContext *ctx) {
+    while (ctx->conditional_depth) {
+        if (!close_conditional_frame(ctx)) return 0;
+    }
+    return 1;
+}
+
+static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
+    if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
+        strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
+
+    if (strcmp(event->command, "EVENT_LOOP") == 0)
+        return compile_event_loop(ctx, event);
+    if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0)
+        return compile_event_loop_while(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_TRUE") == 0)
+        return compile_if_variable(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_IF_FALSE") == 0)
+        return compile_if_variable(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_IF_VALUE") == 0)
+        return compile_if_value(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_VALUE_COMPARE") == 0)
+        return compile_if_variable_compare(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_INPUT") == 0)
+        return compile_if_input(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_EXPRESSION") == 0)
+        return compile_if_expression(ctx, event);
+
+    if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
+        char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
+        if (!args_pointer(pointer, sizeof(pointer), event, "mode") ||
+            !gbs_json_document_read_string(event->document, pointer, mode, sizeof(mode))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Internal sprite mode event is malformed");
+            return 0;
+        }
+        if (strcmp(mode, "8x8") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_8X8\n")) return 0;
+        } else if (strcmp(mode, "8x16") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_8X16\n")) return 0;
+        } else {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported sprite mode in scene init");
+            return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_WAIT") == 0) {
+        char units_pointer[GBS_SCRIPT_MAX_PATH], value_pointer[GBS_SCRIPT_MAX_PATH];
+        char units[16] = "time";
+        double value = 0.5;
+        if (!args_pointer(units_pointer, sizeof(units_pointer), event, "units")) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_WAIT units path is too long");
+            return 0;
+        }
+        (void)gbs_json_document_read_string(event->document, units_pointer, units, sizeof(units));
+        const char *key = strcmp(units, "frames") == 0 ? "frames" : "time";
+        if (strcmp(units, "frames") != 0 && strcmp(units, "time") != 0) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_WAIT has an unknown time unit");
+            return 0;
+        }
+        if (!args_pointer(value_pointer, sizeof(value_pointer), event, key) ||
+            !read_script_number(event->document, value_pointer,
+                                strcmp(units, "frames") == 0 ? 1.0 : 0.5, &value) ||
+            value < 0.0 || value > (strcmp(units, "frames") == 0 ? 3600.0 : 60.0)) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "EVENT_WAIT currently supports literal numeric durations only");
+            return 0;
+        }
+        long frames = strcmp(units, "time") == 0
+            ? (long)ceil(value * 60.0) : (long)floor(value + 0.5);
+        if (frames < 5) {
+            for (long i = 0; i < frames; i++) {
+                if (!buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+            }
+        } else {
+            ctx->has_wait_local = 1;
+            ctx->has_wait_call = 1;
+            if (!buffer_append(&ctx->body,
+                "        VM_SET_CONST .LOCAL_TMP0_WAIT_ARGS, %ld\n"
+                "        VM_INVOKE b_wait_frames, _wait_frames, 0, .LOCAL_TMP0_WAIT_ARGS\n",
+                frames)) return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_FADE_IN") == 0 ||
+        strcmp(event->command, "EVENT_FADE_OUT") == 0) {
+        static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
+        int speed = 2;
+        if (!read_fade_speed(event, &speed)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not read fade speed");
+            return 0;
+        }
+        if (speed < 0 || speed > 6) speed = 2;
+        ctx->has_fade_dependency = 1;
+        if (strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+            !buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            "        VM_SET_CONST_INT8 _fade_frames_per_step, 0x%02X\n"
+            "        %s 1\n",
+            fade_speeds[speed],
+            strcmp(event->command, "EVENT_FADE_IN") == 0 ? "VM_FADE_IN" : "VM_FADE_OUT"))
+            return 0;
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_MUSIC_STOP") == 0) {
+        return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
+    }
+
+    /* These control-flow commands do not require event arguments or scene
+       metadata, so they can be emitted directly and exactly as GB Studio does. */
+    if (strcmp(event->command, "EVENT_IDLE") == 0)
+        return buffer_append(&ctx->body, "        VM_IDLE\n");
+
+    if (strcmp(event->command, "EVENT_SCRIPT_LOCK") == 0)
+        return buffer_append(&ctx->body, "        VM_LOCK\n");
+
+    if (strcmp(event->command, "EVENT_SCRIPT_UNLOCK") == 0)
+        return buffer_append(&ctx->body, "        VM_UNLOCK\n");
+
+    if (strcmp(event->command, "EVENT_STOP") == 0)
+        return buffer_append(&ctx->body, "        VM_STOP\n");
+
+    if (strcmp(event->command, "EVENT_RNG_SEED") == 0)
+        return buffer_append(&ctx->body, "        VM_RANDOMIZE\n");
+
+    if (strcmp(event->command, "EVENT_SOUND_PLAY_EFFECT") == 0)
+        return compile_sound_play_effect(ctx, event);
+
+    if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_DEC_VALUE") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        char symbol[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Variable increment/decrement has an invalid variable id");
+            return 0;
+        }
+        return emit_variable_increment(ctx, symbol,
+               strcmp(event->command, "EVENT_DEC_VALUE") == 0);
+    }
+
+    if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
+        return compile_variables_reset(ctx);
+
+    if (strcmp(event->command, "EVENT_VARIABLE_MATH") == 0)
+        return compile_variable_math(ctx, event);
+    if (strcmp(event->command, "EVENT_ADD_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_SET_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 2);
+
+    if (strcmp(event->command, "EVENT_SET_VALUE") == 0)
+        return compile_variable_set(ctx, event);
+
+    if (strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_FALSE") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        char symbol[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Boolean variable event has an invalid variable id");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %d\n",
+                             symbol, strcmp(event->command, "EVENT_SET_TRUE") == 0 ? 1 : 0);
+    }
+
+    snprintf(ctx->error, sizeof(ctx->error),
+             "Unsupported event %s: its GB Studio event handler has not been ported",
+             event->command);
+    return 0;
+}
+
+
+static int compile_empty_scene_initializers(const GbsProject *project,
+                                            ScContext *ctx) {
+    for (size_t i = 0; i < project->resource_count; i++) {
+        const GbsResource *resource = &project->resources[i];
+        if (strcmp(resource->type, "scene") != 0) continue;
+        GbsJsonDocument document;
+        if (!gbs_json_document_open(&document, resource->path)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not read scene resource for empty initialization script");
+            return 0;
+        }
+        char symbol[SC_TEXT_CAP] = "";
+        if (!gbs_json_document_read_string(&document, "/symbol", symbol, sizeof(symbol)) ||
+            !safe_symbol(symbol)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Scene has a missing or invalid GBVM symbol");
+            return 0;
+        }
+        char filename[SC_TEXT_CAP + 8], path[SC_PATH_CAP];
+        snprintf(filename, sizeof(filename), "%s_init.s", symbol);
+        char source_dir[SC_PATH_CAP];
+        if (!path_join(source_dir, sizeof(source_dir), ctx->build_root, "src/data") ||
+            !path_join(path, sizeof(path), source_dir, filename)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Empty scene initializer output path is too long");
+            return 0;
+        }
+        FILE *existing = fopen(path, "rb");
+        if (existing) {
+            fclose(existing);
+            gbs_json_document_close(&document);
+            continue;
+        }
+
+        char mode[16] = "";
+        if (!gbs_json_document_read_string(&document, "/spriteMode", mode, sizeof(mode)))
+            snprintf(mode, sizeof(mode), "%s", ctx->default_sprite_mode[0]
+                     ? ctx->default_sprite_mode : "8x16");
+        if (strcmp(mode, "8x8") != 0 && strcmp(mode, "8x16") != 0) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Scene has an unsupported sprite mode");
+            return 0;
+        }
+
+        ctx->current_open = 1;
+        ctx->current_lock = 1;
+        ctx->has_wait_local = 0;
+        ctx->has_random_local = 0;
+        ctx->has_wait_call = 0;
+        ctx->has_fade_dependency = 0;
+        ctx->current_scene_manual_fade = 0;
+        ctx->current_scene_auto_fade = 1;
+        ctx->current_scene_auto_fade_speed = 1;
+        snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s_init", symbol);
+        snprintf(ctx->current_key, sizeof(ctx->current_key), "%s|scene_init", resource->path);
+        if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_%s\n", mode)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Could not write empty scene sprite-mode instruction");
+            return 0;
+        }
+
+        GbsJsonValueType fade_type =
+            gbs_json_document_value_type(&document, "/autoFadeSpeed");
+        if (fade_type == GBS_JSON_NULL) {
+            ctx->current_scene_auto_fade = 0;
+        } else if (fade_type == GBS_JSON_NUMBER) {
+            double speed = 1.0;
+            if (!gbs_json_document_read_number(&document, "/autoFadeSpeed", &speed) ||
+                floor(speed) != speed || speed < 0 || speed > 6) {
+                gbs_json_document_close(&document);
+                snprintf(ctx->error, sizeof(ctx->error), "Scene automatic fade speed is invalid");
+                return 0;
+            }
+            ctx->current_scene_auto_fade_speed = (int)speed;
+        }
+        gbs_json_document_close(&document);
+        if (!output_script(ctx)) return 0;
+    }
+    return 1;
+}
+
+
+
+static int discover_script_value_variables(ScContext *ctx,
+                                           const GbsJsonDocument *document,
+                                           const char *pointer,
+                                           unsigned depth) {
+    if (depth > 24u) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "ScriptValue reference scan exceeds the native nesting limit");
+        return 0;
+    }
+    if (gbs_json_document_value_type(document, pointer) != GBS_JSON_OBJECT)
+        return 1;
+
+    char type_path[GBS_SCRIPT_MAX_PATH], value_path[GBS_SCRIPT_MAX_PATH];
+    char type[32] = "";
+    if (!append_pointer(type_path, sizeof(type_path), pointer, "type") ||
+        !gbs_json_document_read_string(document, type_path, type, sizeof(type)))
+        return 1;
+
+    if (strcmp(type, "variable") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)))
+            return 1;
+        return resolve_variable(ctx, id, symbol, sizeof(symbol));
+    }
+
+    if (strcmp(type, "not") == 0 || strcmp(type, "rnd") == 0 ||
+        strcmp(type, "isqrt") == 0 || strcmp(type, "abs") == 0 ||
+        strcmp(type, "neg") == 0 || strcmp(type, "bNOT") == 0) {
+        char value[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(value, sizeof(value), pointer, "value")) return 1;
+        return discover_script_value_variables(ctx, document, value, depth + 1u);
+    }
+    if (strcmp(type, "add") == 0 || strcmp(type, "sub") == 0 ||
+        strcmp(type, "mul") == 0 || strcmp(type, "div") == 0 ||
+        strcmp(type, "mod") == 0 || strcmp(type, "eq") == 0 ||
+        strcmp(type, "ne") == 0 || strcmp(type, "lt") == 0 ||
+        strcmp(type, "gt") == 0 || strcmp(type, "lte") == 0 ||
+        strcmp(type, "gte") == 0 || strcmp(type, "min") == 0 ||
+        strcmp(type, "max") == 0 || strcmp(type, "and") == 0 ||
+        strcmp(type, "or") == 0 || strcmp(type, "atan2") == 0 ||
+        strcmp(type, "shl") == 0 || strcmp(type, "shr") == 0 ||
+        strcmp(type, "bAND") == 0 || strcmp(type, "bOR") == 0 ||
+        strcmp(type, "bXOR") == 0) {
+        char left[GBS_SCRIPT_MAX_PATH], right[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(left, sizeof(left), pointer, "valueA") ||
+            !append_pointer(right, sizeof(right), pointer, "valueB")) return 1;
+        if (!discover_script_value_variables(ctx, document, left, depth + 1u) ||
+            !discover_script_value_variables(ctx, document, right, depth + 1u)) return 0;
+    }
+    return 1;
+}
+
+static int variable_discovery_bridge(const GbsScriptSource *source,
+                                     const GbsScriptEvent *event,
+                                     void *context) {
+    ScContext *ctx = (ScContext *)context;
+    if (event->commented || strcmp(source->owner_type, "customEvent") == 0)
+        return 1;
+
+    char id[GBS_MODEL_TEXT_CAP] = "";
+    char symbol[SC_TEXT_CAP] = "";
+    if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
+        return reserve_all_global_variables(ctx);
+
+    if (strcmp(event->command, "EVENT_IF_EXPRESSION") == 0) {
+        char expression[GBS_SCRIPT_MAX_PATH] = "";
+        if (!read_argument_string(event, "expression", expression, sizeof(expression)))
+            return 1;
+        return compile_expression_rpn(ctx, expression, 0);
+    }
+
+    if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0) {
+        char condition_pointer[GBS_SCRIPT_MAX_PATH];
+        if (!args_pointer(condition_pointer, sizeof(condition_pointer), event, "condition"))
+            return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                condition_pointer, 0u);
+    }
+
+    if (strcmp(event->command, "EVENT_SET_VALUE") == 0) {
+        if (!read_argument_string(event, "variable", id, sizeof(id)))
+            return 1;
+        if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
+
+        char value_pointer[GBS_SCRIPT_MAX_PATH];
+        if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value"))
+            return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                value_pointer, 0u);
+    }
+
+    if (strcmp(event->command, "EVENT_IF_VALUE_COMPARE") == 0) {
+        char left_id[GBS_MODEL_TEXT_CAP] = "", right_id[GBS_MODEL_TEXT_CAP] = "";
+        char left[SC_TEXT_CAP] = "", right[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "vectorX", left_id, sizeof(left_id)) ||
+            !read_argument_string(event, "vectorY", right_id, sizeof(right_id))) return 1;
+        return resolve_variable(ctx, left_id, left, sizeof(left)) &&
+               resolve_variable(ctx, right_id, right, sizeof(right));
+    }
+
+    if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_DEC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_IF_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_IF_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_IF_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_ADD_FLAGS") == 0 ||
+        strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0 ||
+        strcmp(event->command, "EVENT_SET_FLAGS") == 0) {
+        if (read_argument_string(event, "variable", id, sizeof(id)))
+            return resolve_variable(ctx, id, symbol, sizeof(symbol));
+        return 1;
+    }
+
+    (void)source;
+    return 1;
+}
+
+static int script_event_bridge(const GbsScriptSource *source,
+                               const GbsScriptEvent *event,
+                               void *context) {
+    ScContext *ctx = (ScContext *)context;
+    char source_key[SC_PATH_CAP];
+    int is_scene_init = strcmp(source->owner_type, "scene") == 0 &&
+                        strcmp(source->script_key, "script") == 0;
+    int is_actor_start = strcmp(source->owner_type, "actor") == 0 &&
+                         strcmp(source->script_key, "startScript") == 0;
+    int key_length = is_scene_init || is_actor_start
+        ? snprintf(source_key, sizeof(source_key), "%s|scene_init", source->resource_path)
+        : snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
+                   source->resource_path, source->pointer,
+                   source->owner_type, source->script_key);
+    if (key_length < 0 || (size_t)key_length >= sizeof(source_key)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Script source key is too long");
+        return 0;
+    }
+
+    if (!ctx->current_open || strcmp(ctx->current_key, source_key) != 0) {
+        if (!finish_conditionals(ctx)) return 0;
+        if (!output_script(ctx)) return 0;
+        char symbol[SC_TEXT_CAP] = "";
+        int lock_script = 0, skip_script = 0;
+        if (!make_script_symbol(source, event, symbol, sizeof(symbol),
+                                &lock_script, &skip_script,
+                                ctx->error, sizeof(ctx->error))) return 0;
+        if (skip_script) return 1;
+        snprintf(ctx->current_key, sizeof(ctx->current_key), "%s", source_key);
+        snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s", symbol);
+        ctx->current_open = 1;
+        ctx->current_lock = lock_script;
+        ctx->next_sfx_index = 0;
+        ctx->sound_dependency_count = 0;
+        ctx->has_wait_local = 0;
+        ctx->has_random_local = 0;
+        ctx->has_wait_call = 0;
+        ctx->has_fade_dependency = 0;
+        ctx->current_scene_auto_fade = 0;
+        ctx->current_scene_auto_fade_speed = 1;
+        ctx->current_scene_manual_fade = 0;
+
+        if (is_scene_init || is_actor_start) {
+            char mode[16] = "";
+            if (!gbs_json_document_read_string(event->document, "/spriteMode",
+                                               mode, sizeof(mode)))
+                snprintf(mode, sizeof(mode), "%s", ctx->default_sprite_mode[0]
+                         ? ctx->default_sprite_mode : "8x16");
+            if (strcmp(mode, "8x8") != 0 && strcmp(mode, "8x16") != 0) {
+                snprintf(ctx->error, sizeof(ctx->error), "Scene has an unsupported sprite mode");
+                return 0;
+            }
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_%s\n", mode)) {
+                snprintf(ctx->error, sizeof(ctx->error), "Could not prepend scene sprite mode");
+                return 0;
+            }
+
+            GbsJsonValueType fade_type =
+                gbs_json_document_value_type(event->document, "/autoFadeSpeed");
+            if (fade_type == GBS_JSON_NULL) {
+                ctx->current_scene_auto_fade = 0;
+            } else if (fade_type == GBS_JSON_NUMBER) {
+                double fade = 1.0;
+                if (!gbs_json_document_read_number(event->document, "/autoFadeSpeed", &fade) ||
+                    floor(fade) != fade || fade < 0 || fade > 6) {
+                    snprintf(ctx->error, sizeof(ctx->error), "Scene automatic fade speed is invalid");
+                    return 0;
+                }
+                ctx->current_scene_auto_fade = 1;
+                ctx->current_scene_auto_fade_speed = (int)fade;
+            } else {
+                /* GB Studio's default is 1 when older resources omit this field. */
+                ctx->current_scene_auto_fade = 1;
+                ctx->current_scene_auto_fade_speed = 1;
+            }
+        }
+    }
+
+    if (!prepare_conditional_child(ctx, event)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not close GB Studio conditional branch");
+        return 0;
+    }
+
+    if (!event->commented && strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+        (is_scene_init || ctx->current_scene_auto_fade))
+        ctx->current_scene_manual_fade = 1;
+
+    if (!compile_event(ctx, event)) {
+        char detail[sizeof(ctx->error)];
+        snprintf(detail, sizeof(detail), "%s",
+                 ctx->error[0] ? ctx->error : "Unknown GBVM event compilation error");
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "%s: %s '%s' (owner '%s', resource %s, field %s, event #%lu)",
+                 detail, source->owner_type, source->owner_name,
+                 source->owner_id, source->script_key, event->command,
+                 (unsigned long)event->ordinal);
+        return 0;
+    }
+    return 1;
+}
+
+int gbs_compile_project_scripts(const char *project_root,
+                                const char *build_root,
+                                GbsNativeCompileReport *report,
+                                char *error, size_t error_capacity) {
+    if (!project_root || !project_root[0] || !build_root || !build_root[0] || !report) {
+        set_error(error, error_capacity, "Missing project or generated build path");
+        return 0;
+    }
+    report->scripts_total = report->scripts_compiled = report->scripts_failed = 0;
+    if (error && error_capacity) error[0] = '\0';
+
+    GbsProject *project = (GbsProject *)malloc(sizeof(*project));
+    if (!project) {
+        set_error(error, error_capacity, "Not enough memory for project script compilation");
+        return 0;
+    }
+    if (!gbs_project_open(project_root, project) || project->truncated) {
+        free(project);
+        set_error(error, error_capacity, "Could not open the complete GB Studio project resource index");
+        return 0;
+    }
+
+    ScContext context;
+    memset(&context, 0, sizeof(context));
+    context.project = project;
+    snprintf(context.default_sprite_mode, sizeof(context.default_sprite_mode), "8x16");
+    char settings_path[SC_PATH_CAP];
+    if (snprintf(settings_path, sizeof(settings_path), "%s/project/settings.gbsres",
+                 project_root) < (int)sizeof(settings_path)) {
+        (void)gbs_json_read_string(settings_path, "spriteMode",
+                                   context.default_sprite_mode,
+                                   sizeof(context.default_sprite_mode));
+    }
+    int root_len = snprintf(context.build_root, sizeof(context.build_root), "%s", build_root);
+    if (root_len < 0 || (size_t)root_len >= sizeof(context.build_root)) {
+        free(project);
+        set_error(error, error_capacity, "Generated build root is too long");
+        return 0;
+    }
+
+    if (!load_project_variables(project, &context)) {
+        set_error(error, error_capacity, context.error);
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    GbsProjectScriptWalkStats variable_stats;
+    if (!gbs_project_script_walk_asset_order(
+            project, variable_discovery_bridge, &context, &variable_stats) ||
+        variable_stats.truncated || variable_stats.invalid_event_count ||
+        variable_stats.malformed_field_count) {
+        set_error(error, error_capacity,
+                  context.error[0] ? context.error :
+                  "Could not resolve the project's global variable references in desktop order");
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    GbsProjectScriptWalkStats stats;
+    int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
+    if (walk_ok && !finish_conditionals(&context)) {
+        snprintf(context.error, sizeof(context.error), "Could not finish nested GB Studio conditional branches");
+        walk_ok = 0;
+    }
+    int output_ok = walk_ok && output_script(&context);
+    int scene_init_ok = output_ok && compile_empty_scene_initializers(project, &context);
+    int globals_ok = scene_init_ok && write_global_tables(&context);
+    report->scripts_total = stats.script_count;
+    report->scripts_compiled = context.compiled_count;
+    if (!walk_ok || !output_ok || !scene_init_ok || !globals_ok || stats.truncated || stats.invalid_event_count ||
+        stats.malformed_field_count || stats.unresolved_custom_event_count) {
+        report->scripts_failed = 1;
+        set_error(error, error_capacity,
+                  context.error[0] ? context.error :
+                  "Project scripts are malformed, truncated, or contain unresolved custom events");
+        free(context.body.data);
+        free(context.emitted_symbols);
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    free(context.body.data);
+    free(context.emitted_symbols);
+    free(context.variables);
+    free(context.constants);
+    free(project);
+    set_error(error, error_capacity, "");
+    return 1;
+}
+ || isalpha((unsigned char)ch) || ch == '_') {
+        if (ch == '
+                                        const GbsScriptEvent *event,
+                                        const char *value_pointer,
+                                        const char *destination_symbol) {
+    size_t initial_length = ctx->body.length;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, value_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET %s\n"
+            "            .R_STOP\n", destination_symbol)) {
+        /* Drop the incomplete RPN block so no malformed assembly is retained. */
+        ctx->body.length = initial_length;
+        if (ctx->body.data) ctx->body.data[initial_length] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+static int compile_variable_set(ScContext *ctx, const GbsScriptEvent *event) {
+    char destination_id[GBS_MODEL_TEXT_CAP] = "";
+    char destination[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "variable", destination_id,
+                              sizeof(destination_id)) ||
+        !resolve_variable(ctx, destination_id, destination, sizeof(destination))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE has an invalid destination variable");
+        return 0;
+    }
+
+    char value_pointer[GBS_SCRIPT_MAX_PATH], value_type[32] = "";
+    if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE value path is too long");
+        return 0;
+    }
+    GbsJsonValueType json_type =
+        gbs_json_document_value_type(event->document, value_pointer);
+    if (json_type == GBS_JSON_NUMBER) {
+        double value = 0;
+        if (!gbs_json_document_read_number(event->document, value_pointer, &value) ||
+            floor(value) != value || value < -32768 || value > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE requires an integer value from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %.0f\n", destination, value);
+    }
+    if (json_type != GBS_JSON_OBJECT) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "EVENT_SET_VALUE expects a GB Studio ScriptValue object");
+        return 0;
+    }
+
+    char type_pointer[GBS_SCRIPT_MAX_PATH], raw_value_pointer[GBS_SCRIPT_MAX_PATH];
+    char raw_value[GBS_MODEL_TEXT_CAP] = "";
+    if (!append_pointer(type_pointer, sizeof(type_pointer), value_pointer, "type") ||
+        !gbs_json_document_read_string(event->document, type_pointer,
+                                       value_type, sizeof(value_type)) ||
+        !append_pointer(raw_value_pointer, sizeof(raw_value_pointer),
+                        value_pointer, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is malformed");
+        return 0;
+    }
+
+    if (strcmp(value_type, "number") == 0) {
+        double value = 0;
+        if (!gbs_json_document_read_number(event->document, raw_value_pointer, &value) ||
+            floor(value) != value || value < -32768 || value > 65535) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE number must be an integer from -32768 to 65535");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %.0f\n", destination, value);
+    }
+    if (strcmp(value_type, "true") == 0)
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, 1\n", destination);
+    if (strcmp(value_type, "false") == 0)
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, 0\n", destination);
+
+    /* Arithmetic ScriptValues are JSON objects, not string-valued leaves.
+       Compile them through the recursive GBVM RPN emitter before attempting
+       to read the leaf "value" field. */
+    if (strcmp(value_type, "add") == 0 ||
+        strcmp(value_type, "sub") == 0 ||
+        strcmp(value_type, "mul") == 0 ||
+        strcmp(value_type, "div") == 0 ||
+        strcmp(value_type, "mod") == 0) {
+        return emit_script_value_assignment(ctx, event, value_pointer, destination);
+    }
+
+    if (!gbs_json_document_read_string(event->document, raw_value_pointer,
+                                       raw_value, sizeof(raw_value))) {
+        snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is missing its value");
+        return 0;
+    }
+    if (strcmp(value_type, "variable") == 0) {
+        char source[SC_TEXT_CAP];
+        if (!resolve_variable(ctx, raw_value, source, sizeof(source))) return 0;
+        return buffer_append(&ctx->body, "        VM_SET %s, %s\n", destination, source);
+    }
+    if (strcmp(value_type, "constant") == 0) {
+        char constant[SC_TEXT_CAP];
+        if (!resolve_constant(ctx, raw_value, constant, sizeof(constant))) return 0;
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %s\n", destination, constant);
+    }
+
+    snprintf(ctx->error, sizeof(ctx->error),
+             "EVENT_SET_VALUE ScriptValue type '%s' needs the unported GB Studio expression compiler",
+             value_type);
+    return 0;
+}
+
+static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
+    char destination_id[GBS_MODEL_TEXT_CAP] = "", destination[SC_TEXT_CAP] = "";
+    char operation[16] = "set", other[16] = "true";
+    if (!read_argument_string(event,"vectorX",destination_id,sizeof(destination_id)) ||
+        !resolve_variable(ctx,destination_id,destination,sizeof(destination))) {
+        if(!ctx->error[0])snprintf(ctx->error,sizeof(ctx->error),"Variable math has an invalid destination");
+        return 0;
+    }
+    (void)read_argument_string(event,"operation",operation,sizeof(operation));
+    (void)read_argument_string(event,"other",other,sizeof(other));
+    if (!strcmp(other, "rnd")) {
+        char min_pointer[GBS_SCRIPT_MAX_PATH], max_pointer[GBS_SCRIPT_MAX_PATH];
+        double minimum = 0, maximum = 0;
+        if (!args_pointer(min_pointer, sizeof(min_pointer), event, "minValue") ||
+            !args_pointer(max_pointer, sizeof(max_pointer), event, "maxValue") ||
+            !gbs_json_document_read_number(event->document, min_pointer, &minimum) ||
+            !gbs_json_document_read_number(event->document, max_pointer, &maximum) ||
+            floor(minimum) != minimum || floor(maximum) != maximum ||
+            minimum < -32768 || minimum > 32767 ||
+            maximum < minimum || maximum > 32767 ||
+            maximum - minimum > 32767) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random assignment/operation needs valid integer min/max bounds with a range no larger than 32767");
+            return 0;
+        }
+        unsigned range = (unsigned)(maximum - minimum + 1);
+        if (strcmp(operation, "set") == 0)
+            return buffer_append(&ctx->body, "        VM_RAND %s, %.0f, %u\n",
+                                 destination, minimum, range);
+
+        const char *random_op = NULL;
+        if (!strcmp(operation, "add")) random_op = ".ADD";
+        else if (!strcmp(operation, "sub")) random_op = ".SUB";
+        else if (!strcmp(operation, "mul")) random_op = ".MUL";
+        else if (!strcmp(operation, "div")) random_op = ".DIV";
+        else if (!strcmp(operation, "mod")) random_op = ".MOD";
+        if (!random_op) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random variable math operation '%s' is not supported", operation);
+            return 0;
+        }
+        int clamp = 0;
+        char clamp_pointer[GBS_SCRIPT_MAX_PATH];
+        if (args_pointer(clamp_pointer, sizeof(clamp_pointer), event, "clamp"))
+            (void)gbs_json_document_read_boolean(event->document, clamp_pointer, &clamp);
+        ctx->has_random_local = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_RAND .LOCAL_TMP0_RAND, %.0f, %u\n", minimum, range))
+            return 0;
+        if (clamp && !buffer_append(&ctx->body,
+            "            .R_INT16 0\n            .R_INT16 255\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            "            .R_REF %s\n"
+            "            .R_REF .LOCAL_TMP0_RAND\n"
+            "            .R_OPERATOR %s\n", destination, random_op)) return 0;
+        if (clamp && !buffer_append(&ctx->body,
+            "            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n")) return 0;
+        return buffer_append(&ctx->body,
+            "            .R_REF_SET %s\n"
+            "            .R_STOP\n"
+            "        VM_RPN\n", destination);
+    }
+    if(!strcmp(operation,"set")){
+        if(!strcmp(other,"var")){
+            char id[GBS_MODEL_TEXT_CAP]="",value[SC_TEXT_CAP]="";
+            if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+               !resolve_variable(ctx,id,value,sizeof(value)))return 0;
+            return buffer_append(&ctx->body,"        VM_SET %s, %s\n",destination,value);
+        }
+        if(!strcmp(other,"true"))return buffer_append(&ctx->body,"        VM_SET_CONST %s, 1\n",destination);
+        if(!strcmp(other,"false"))return buffer_append(&ctx->body,"        VM_SET_CONST %s, 0\n",destination);
+        if(!strcmp(other,"val")){
+            char pointer[GBS_SCRIPT_MAX_PATH];double value=0;
+            if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+               !gbs_json_document_read_number(event->document,pointer,&value)||
+               floor(value)!=value||value<-32768||value>32767){
+                snprintf(ctx->error,sizeof(ctx->error),"Variable set value must be an integer from -32768 to 32767");return 0;
+            }
+            return buffer_append(&ctx->body,"        VM_SET_CONST %s, %.0f\n",destination,value);
+        }
+        snprintf(ctx->error,sizeof(ctx->error),"Variable set operand '%s' is not supported",other);return 0;
+    }
+    const char *op=NULL;
+    if(!strcmp(operation,"add"))op=".ADD";
+    else if(!strcmp(operation,"sub"))op=".SUB";
+    else if(!strcmp(operation,"mul"))op=".MUL";
+    else if(!strcmp(operation,"div"))op=".DIV";
+    else if(!strcmp(operation,"mod"))op=".MOD";
+    if(!op){snprintf(ctx->error,sizeof(ctx->error),"Variable math operation '%s' is not supported",operation);return 0;}
+
+    char source[SC_TEXT_CAP]="";
+    double constant=0;
+    int operand_kind=0;
+    if(!strcmp(other,"var")){
+        char id[GBS_MODEL_TEXT_CAP]="";
+        if(!read_argument_string(event,"vectorY",id,sizeof(id))||
+           !resolve_variable(ctx,id,source,sizeof(source)))return 0;
+        operand_kind=1;
+    }else if(!strcmp(other,"true")){constant=1;operand_kind=2;}
+    else if(!strcmp(other,"false")){constant=0;operand_kind=2;}
+    else if(!strcmp(other,"val")){
+        char pointer[GBS_SCRIPT_MAX_PATH];
+        if(!args_pointer(pointer,sizeof(pointer),event,"value")||
+           !gbs_json_document_read_number(event->document,pointer,&constant)||
+           floor(constant)!=constant||constant<-32768||constant>32767){
+            snprintf(ctx->error,sizeof(ctx->error),"Variable math operand must be an integer from -32768 to 32767");return 0;
+        }
+        /* GB Studio treats an integer zero operand as a no-op. */
+        if(constant==0)return 1;
+        operand_kind=2;
+    }else{
+        snprintf(ctx->error,sizeof(ctx->error),"Variable math operand '%s' is not supported",other);return 0;
+    }
+
+    int clamp=0;char pointer[GBS_SCRIPT_MAX_PATH];
+    if(args_pointer(pointer,sizeof(pointer),event,"clamp"))
+        (void)gbs_json_document_read_boolean(event->document,pointer,&clamp);
+    if(clamp&&!buffer_append(&ctx->body,"            .R_INT16 0\n            .R_INT16 255\n"))return 0;
+    if(!buffer_append(&ctx->body,"            .R_REF %s\n",destination))return 0;
+    if(operand_kind==1){
+        if(!buffer_append(&ctx->body,"            .R_REF %s\n",source))return 0;
+    }else{
+        if(!buffer_append(&ctx->body,"            .R_INT16 %.0f\n",constant))return 0;
+    }
+    if(!buffer_append(&ctx->body,"            .R_OPERATOR %s\n",op))return 0;
+    if(clamp&&!buffer_append(&ctx->body,"            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n"))return 0;
+    return buffer_append(&ctx->body,
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",destination);
+}
+
+static int compile_variable_flags(ScContext *ctx, const GbsScriptEvent *event,
+                                  int mode) {
+    char id[GBS_MODEL_TEXT_CAP]="",variable[SC_TEXT_CAP]="";
+    if(!read_argument_string(event,"variable",id,sizeof(id))||
+       !resolve_variable(ctx,id,variable,sizeof(variable))){
+        if(!ctx->error[0])snprintf(ctx->error,sizeof(ctx->error),"Flag event has an invalid variable");
+        return 0;
+    }
+    unsigned mask=0;
+    for(unsigned i=0;i<16;i++){
+        char key[16],pointer[GBS_SCRIPT_MAX_PATH];int enabled=0;
+        snprintf(key,sizeof(key),"flag%u",i+1u);
+        if(!args_pointer(pointer,sizeof(pointer),event,key))return 0;
+        (void)gbs_json_document_read_boolean(event->document,pointer,&enabled);
+        if(enabled)mask|=1u<<i;
+    }
+    if (mode == 2)
+        return buffer_append(&ctx->body,
+            "        VM_SET_CONST %s, %u\n", variable, mask);
+    if (mode == 1) return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT16 -1\n"
+        "            .R_INT16 %u\n"
+        "            .R_OPERATOR .B_XOR\n"
+        "            .R_OPERATOR .B_AND\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",variable,mask,variable);
+    return buffer_append(&ctx->body,
+        "            .R_REF %s\n"
+        "            .R_INT16 %u\n"
+        "            .R_OPERATOR .B_OR\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n"
+        "        VM_RPN\n",variable,mask,variable);
+}
+
+static int reserve_all_global_variables(ScContext *ctx) {
+    for (size_t i = 0; i < ctx->variable_count; i++) {
+        ScVariable *variable = &ctx->variables[i];
+        /* Entity-local variables are stored in per-entity memory, not the
+           global variable block cleared by EVENT_RESET_VARIABLES. */
+        if (strstr(variable->id, "__L") != NULL || variable->used) continue;
+        size_t allocation = variable->length ? variable->length : 1u;
+        if (allocation > 256u || ctx->next_variable_offset > 256u - allocation) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Project global variables exceed GB Studio's 256-byte global variable area");
+            return 0;
+        }
+        variable->used = 1;
+        variable->offset = ctx->next_variable_offset;
+        ctx->next_variable_offset += allocation;
+    }
+    return 1;
+}
+
+static int compile_variables_reset(ScContext *ctx) {
+    if (!reserve_all_global_variables(ctx)) return 0;
+    /* GB Studio clears the complete global variable block, including unused
+       gaps and arrays, rather than issuing one assignment per variable. */
+    return buffer_append(&ctx->body,
+                         "        VM_MEMSET 0, 0, MAX_GLOBAL_VARS\n");
+}
+
+static int close_conditional_frame(ScContext *ctx) {
+    if (!ctx->conditional_depth) return 1;
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_loop == 2) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n", frame->true_label, frame->end_label)) return 0;
+        ctx->conditional_depth--;
+        return 1;
+    }
+    if (frame->is_loop) {
+        if (!buffer_append(&ctx->body,
+            "        VM_IDLE\n"
+            "        VM_JUMP %s$\n", frame->true_label)) return 0;
+        ctx->conditional_depth--;
+        return 1;
+    }
+    if (frame->true_branch_started) {
+        if (!frame->false_branch_started) {
+            if (!buffer_append(&ctx->body, "%s$:\n", frame->false_label)) return 0;
+        }
+        if (!buffer_append(&ctx->body, "%s$:\n", frame->end_label)) return 0;
+    } else {
+        /* With no true branch, false events are emitted first. The condition
+           jumps over them to the empty true branch at the end. */
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n"
+            "%s$:\n", frame->end_label, frame->true_label, frame->end_label)) return 0;
+    }
+    ctx->conditional_depth--;
+    return 1;
+}
+
+static int prepare_conditional_child(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    while (ctx->conditional_depth &&
+           ctx->conditional_stack[ctx->conditional_depth - 1u].parent_depth >= event->depth) {
+        if (!close_conditional_frame(ctx)) return 0;
+    }
+    if (!ctx->conditional_depth) return 1;
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_loop || event->depth != frame->parent_depth + 1u) return 1;
+    if (strcmp(event->branch, "true") == 0 && !frame->true_branch_started) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n", frame->false_label, frame->true_label)) return 0;
+        frame->true_branch_started = 1;
+    } else if (strcmp(event->branch, "false") == 0 && !frame->false_branch_started) {
+        if (frame->true_branch_started) {
+            if (!buffer_append(&ctx->body,
+                "        VM_JUMP %s$\n"
+                "%s$:\n", frame->end_label, frame->false_label)) return 0;
+        }
+        frame->false_branch_started = 1;
+    }
+    return 1;
+}
+
+static int compile_if_value(ScContext *ctx, const GbsScriptEvent *event) {
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    char operation[16] = "==", pointer[GBS_SCRIPT_MAX_PATH];
+    double comparator = 0.0;
+    if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "operator") ||
+        !gbs_json_document_read_string(event->document, pointer, operation, sizeof(operation))) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable comparison event is malformed");
+        return 0;
+    }
+    if (!args_pointer(pointer, sizeof(pointer), event, "comparator") ||
+        !gbs_json_document_read_number(event->document, pointer, &comparator) ||
+        floor(comparator) != comparator || comparator < -32768 || comparator > 32767) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable comparison value must be an integer from -32768 to 32767");
+        return 0;
+    }
+    const char *op = NULL;
+    if (!strcmp(operation, "==")) op = ".EQ";
+    else if (!strcmp(operation, "!=")) op = ".NE";
+    else if (!strcmp(operation, "<")) op = ".LT";
+    else if (!strcmp(operation, ">")) op = ".GT";
+    else if (!strcmp(operation, "<=")) op = ".LTE";
+    else if (!strcmp(operation, ">=")) op = ".GTE";
+    if (!op) {
+        snprintf(ctx->error, sizeof(ctx->error), "Unsupported variable comparison operator '%s'", operation);
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, %.0f, %s$, 0\n",
+                         op, variable, comparator, frame->true_label);
+}
+
+static int compile_if_input(ScContext *ctx, const GbsScriptEvent *event) {
+    static const struct { const char *name; unsigned mask; } keys[] = {
+        {"left", 0x02}, {"right", 0x01}, {"up", 0x04}, {"down", 0x08},
+        {"a", 0x10}, {"b", 0x20}, {"select", 0x40}, {"start", 0x80}
+    };
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    size_t count = 0;
+    unsigned mask = 0;
+    if (!args_pointer(pointer, sizeof(pointer), event, "input") ||
+        !gbs_json_document_array_length(event->document, pointer, &count) ||
+        count > 8u) {
+        snprintf(ctx->error, sizeof(ctx->error), "Input condition has an invalid button list");
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        char item_pointer[GBS_SCRIPT_MAX_PATH], name[16] = "";
+        if (!append_index(item_pointer, sizeof(item_pointer), pointer, i) ||
+            !gbs_json_document_read_string(event->document, item_pointer, name, sizeof(name))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Input condition contains an invalid button name");
+            return 0;
+        }
+        int found = 0;
+        for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+            if (strcmp(name, keys[k].name) == 0) {
+                mask |= keys[k].mask;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported input button '%s'", name);
+            return 0;
+        }
+    }
+    if (!mask) mask = 255u;
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    ctx->has_random_local = 1;
+    return buffer_append(&ctx->body,
+        "        VM_GET_INT8 .LOCAL_TMP0_RAND, ^/(_joypads + 1)/\n"
+        "        VM_RPN\n"
+        "            .R_REF .LOCAL_TMP0_RAND\n"
+        "            .R_INT8 %u\n"
+        "            .R_OPERATOR .B_AND\n"
+        "            .R_STOP\n"
+        "        VM_IF_CONST .NE, .ARG0, 0, %s$, 1\n",
+        mask, frame->true_label);
+}
+
+static int compile_if_variable_compare(ScContext *ctx, const GbsScriptEvent *event) {
+    char left_id[GBS_MODEL_TEXT_CAP] = "", right_id[GBS_MODEL_TEXT_CAP] = "";
+    char left[SC_TEXT_CAP] = "", right[SC_TEXT_CAP] = "";
+    char operation[16] = "==", pointer[GBS_SCRIPT_MAX_PATH];
+    if (!read_argument_string(event, "vectorX", left_id, sizeof(left_id)) ||
+        !read_argument_string(event, "vectorY", right_id, sizeof(right_id)) ||
+        !resolve_variable(ctx, left_id, left, sizeof(left)) ||
+        !resolve_variable(ctx, right_id, right, sizeof(right)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "operator") ||
+        !gbs_json_document_read_string(event->document, pointer, operation, sizeof(operation))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Variable-to-variable comparison is malformed");
+        return 0;
+    }
+    const char *op = NULL;
+    if (!strcmp(operation, "==")) op = ".EQ";
+    else if (!strcmp(operation, "!=")) op = ".NE";
+    else if (!strcmp(operation, "<")) op = ".LT";
+    else if (!strcmp(operation, ">")) op = ".GT";
+    else if (!strcmp(operation, "<=")) op = ".LTE";
+    else if (!strcmp(operation, ">=")) op = ".GTE";
+    if (!op) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Unsupported variable comparison operator '%s'", operation);
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF %s, %s, %s, %s$, 0\n",
+                         op, left, right, frame->true_label);
+}
+
+static int compile_event_loop_while(ScContext *ctx,
+                                    const GbsScriptEvent *event) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    if (!args_pointer(pointer, sizeof(pointer), event, "condition")) {
+        snprintf(ctx->error, sizeof(ctx->error), "While-loop condition path is too long");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_loop = 2;
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "WHILE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "WHILE_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "While-loop label is too long");
+        return 0;
+    }
+    ctx->has_random_local = 1;
+    return buffer_append(&ctx->body, "%s$:\n        VM_RPN\n", frame->true_label) &&
+           emit_script_value_rpn(ctx, event->document, pointer, 0u) &&
+           buffer_append(&ctx->body,
+               "            .R_STOP\n"
+               "        VM_IF_CONST .EQ, .ARG0, 0, %s$, 1\n",
+               frame->end_label);
+}
+
+static int compile_event_loop(ScContext *ctx,
+                                  const GbsScriptEvent *event) {
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_loop = 1;
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label),
+                 "LOOP_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "%s$:\n", frame->true_label);
+}
+
+static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
+                               int invert) {
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Conditional event has an invalid variable");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label),
+                 "IF_TRUE_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label),
+                 "IF_FALSE_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label),
+                 "IF_END_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, 0, %s$, 0\n",
+                         invert ? ".EQ" : ".NE", variable, frame->true_label);
+}
+
+static int finish_conditionals(ScContext *ctx) {
+    while (ctx->conditional_depth) {
+        if (!close_conditional_frame(ctx)) return 0;
+    }
+    return 1;
+}
+
+static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
+    if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
+        strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
+
+    if (strcmp(event->command, "EVENT_LOOP") == 0)
+        return compile_event_loop(ctx, event);
+    if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0)
+        return compile_event_loop_while(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_TRUE") == 0)
+        return compile_if_variable(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_IF_FALSE") == 0)
+        return compile_if_variable(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_IF_VALUE") == 0)
+        return compile_if_value(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_VALUE_COMPARE") == 0)
+        return compile_if_variable_compare(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_INPUT") == 0)
+        return compile_if_input(ctx, event);
+
+    if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
+        char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
+        if (!args_pointer(pointer, sizeof(pointer), event, "mode") ||
+            !gbs_json_document_read_string(event->document, pointer, mode, sizeof(mode))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Internal sprite mode event is malformed");
+            return 0;
+        }
+        if (strcmp(mode, "8x8") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_8X8\n")) return 0;
+        } else if (strcmp(mode, "8x16") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_8X16\n")) return 0;
+        } else {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported sprite mode in scene init");
+            return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_WAIT") == 0) {
+        char units_pointer[GBS_SCRIPT_MAX_PATH], value_pointer[GBS_SCRIPT_MAX_PATH];
+        char units[16] = "time";
+        double value = 0.5;
+        if (!args_pointer(units_pointer, sizeof(units_pointer), event, "units")) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_WAIT units path is too long");
+            return 0;
+        }
+        (void)gbs_json_document_read_string(event->document, units_pointer, units, sizeof(units));
+        const char *key = strcmp(units, "frames") == 0 ? "frames" : "time";
+        if (strcmp(units, "frames") != 0 && strcmp(units, "time") != 0) {
+            snprintf(ctx->error, sizeof(ctx->error), "EVENT_WAIT has an unknown time unit");
+            return 0;
+        }
+        if (!args_pointer(value_pointer, sizeof(value_pointer), event, key) ||
+            !read_script_number(event->document, value_pointer,
+                                strcmp(units, "frames") == 0 ? 1.0 : 0.5, &value) ||
+            value < 0.0 || value > (strcmp(units, "frames") == 0 ? 3600.0 : 60.0)) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "EVENT_WAIT currently supports literal numeric durations only");
+            return 0;
+        }
+        long frames = strcmp(units, "time") == 0
+            ? (long)ceil(value * 60.0) : (long)floor(value + 0.5);
+        if (frames < 5) {
+            for (long i = 0; i < frames; i++) {
+                if (!buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+            }
+        } else {
+            ctx->has_wait_local = 1;
+            ctx->has_wait_call = 1;
+            if (!buffer_append(&ctx->body,
+                "        VM_SET_CONST .LOCAL_TMP0_WAIT_ARGS, %ld\n"
+                "        VM_INVOKE b_wait_frames, _wait_frames, 0, .LOCAL_TMP0_WAIT_ARGS\n",
+                frames)) return 0;
+        }
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_FADE_IN") == 0 ||
+        strcmp(event->command, "EVENT_FADE_OUT") == 0) {
+        static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
+        int speed = 2;
+        if (!read_fade_speed(event, &speed)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not read fade speed");
+            return 0;
+        }
+        if (speed < 0 || speed > 6) speed = 2;
+        ctx->has_fade_dependency = 1;
+        if (strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+            !buffer_append(&ctx->body, "        VM_IDLE\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            "        VM_SET_CONST_INT8 _fade_frames_per_step, 0x%02X\n"
+            "        %s 1\n",
+            fade_speeds[speed],
+            strcmp(event->command, "EVENT_FADE_IN") == 0 ? "VM_FADE_IN" : "VM_FADE_OUT"))
+            return 0;
+        return 1;
+    }
+
+    if (strcmp(event->command, "EVENT_MUSIC_STOP") == 0) {
+        return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
+    }
+
+    /* These control-flow commands do not require event arguments or scene
+       metadata, so they can be emitted directly and exactly as GB Studio does. */
+    if (strcmp(event->command, "EVENT_IDLE") == 0)
+        return buffer_append(&ctx->body, "        VM_IDLE\n");
+
+    if (strcmp(event->command, "EVENT_SCRIPT_LOCK") == 0)
+        return buffer_append(&ctx->body, "        VM_LOCK\n");
+
+    if (strcmp(event->command, "EVENT_SCRIPT_UNLOCK") == 0)
+        return buffer_append(&ctx->body, "        VM_UNLOCK\n");
+
+    if (strcmp(event->command, "EVENT_STOP") == 0)
+        return buffer_append(&ctx->body, "        VM_STOP\n");
+
+    if (strcmp(event->command, "EVENT_RNG_SEED") == 0)
+        return buffer_append(&ctx->body, "        VM_RANDOMIZE\n");
+
+    if (strcmp(event->command, "EVENT_SOUND_PLAY_EFFECT") == 0)
+        return compile_sound_play_effect(ctx, event);
+
+    if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_DEC_VALUE") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        char symbol[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Variable increment/decrement has an invalid variable id");
+            return 0;
+        }
+        return emit_variable_increment(ctx, symbol,
+               strcmp(event->command, "EVENT_DEC_VALUE") == 0);
+    }
+
+    if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
+        return compile_variables_reset(ctx);
+
+    if (strcmp(event->command, "EVENT_VARIABLE_MATH") == 0)
+        return compile_variable_math(ctx, event);
+    if (strcmp(event->command, "EVENT_ADD_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_SET_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 2);
+
+    if (strcmp(event->command, "EVENT_SET_VALUE") == 0)
+        return compile_variable_set(ctx, event);
+
+    if (strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_FALSE") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        char symbol[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Boolean variable event has an invalid variable id");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_SET_CONST %s, %d\n",
+                             symbol, strcmp(event->command, "EVENT_SET_TRUE") == 0 ? 1 : 0);
+    }
+
+    snprintf(ctx->error, sizeof(ctx->error),
+             "Unsupported event %s: its GB Studio event handler has not been ported",
+             event->command);
+    return 0;
+}
+
+
+static int compile_empty_scene_initializers(const GbsProject *project,
+                                            ScContext *ctx) {
+    for (size_t i = 0; i < project->resource_count; i++) {
+        const GbsResource *resource = &project->resources[i];
+        if (strcmp(resource->type, "scene") != 0) continue;
+        GbsJsonDocument document;
+        if (!gbs_json_document_open(&document, resource->path)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Could not read scene resource for empty initialization script");
+            return 0;
+        }
+        char symbol[SC_TEXT_CAP] = "";
+        if (!gbs_json_document_read_string(&document, "/symbol", symbol, sizeof(symbol)) ||
+            !safe_symbol(symbol)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Scene has a missing or invalid GBVM symbol");
+            return 0;
+        }
+        char filename[SC_TEXT_CAP + 8], path[SC_PATH_CAP];
+        snprintf(filename, sizeof(filename), "%s_init.s", symbol);
+        char source_dir[SC_PATH_CAP];
+        if (!path_join(source_dir, sizeof(source_dir), ctx->build_root, "src/data") ||
+            !path_join(path, sizeof(path), source_dir, filename)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Empty scene initializer output path is too long");
+            return 0;
+        }
+        FILE *existing = fopen(path, "rb");
+        if (existing) {
+            fclose(existing);
+            gbs_json_document_close(&document);
+            continue;
+        }
+
+        char mode[16] = "";
+        if (!gbs_json_document_read_string(&document, "/spriteMode", mode, sizeof(mode)))
+            snprintf(mode, sizeof(mode), "%s", ctx->default_sprite_mode[0]
+                     ? ctx->default_sprite_mode : "8x16");
+        if (strcmp(mode, "8x8") != 0 && strcmp(mode, "8x16") != 0) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Scene has an unsupported sprite mode");
+            return 0;
+        }
+
+        ctx->current_open = 1;
+        ctx->current_lock = 1;
+        ctx->has_wait_local = 0;
+        ctx->has_random_local = 0;
+        ctx->has_wait_call = 0;
+        ctx->has_fade_dependency = 0;
+        ctx->current_scene_manual_fade = 0;
+        ctx->current_scene_auto_fade = 1;
+        ctx->current_scene_auto_fade_speed = 1;
+        snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s_init", symbol);
+        snprintf(ctx->current_key, sizeof(ctx->current_key), "%s|scene_init", resource->path);
+        if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_%s\n", mode)) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Could not write empty scene sprite-mode instruction");
+            return 0;
+        }
+
+        GbsJsonValueType fade_type =
+            gbs_json_document_value_type(&document, "/autoFadeSpeed");
+        if (fade_type == GBS_JSON_NULL) {
+            ctx->current_scene_auto_fade = 0;
+        } else if (fade_type == GBS_JSON_NUMBER) {
+            double speed = 1.0;
+            if (!gbs_json_document_read_number(&document, "/autoFadeSpeed", &speed) ||
+                floor(speed) != speed || speed < 0 || speed > 6) {
+                gbs_json_document_close(&document);
+                snprintf(ctx->error, sizeof(ctx->error), "Scene automatic fade speed is invalid");
+                return 0;
+            }
+            ctx->current_scene_auto_fade_speed = (int)speed;
+        }
+        gbs_json_document_close(&document);
+        if (!output_script(ctx)) return 0;
+    }
+    return 1;
+}
+
+
+
+static int discover_script_value_variables(ScContext *ctx,
+                                           const GbsJsonDocument *document,
+                                           const char *pointer,
+                                           unsigned depth) {
+    if (depth > 24u) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "ScriptValue reference scan exceeds the native nesting limit");
+        return 0;
+    }
+    if (gbs_json_document_value_type(document, pointer) != GBS_JSON_OBJECT)
+        return 1;
+
+    char type_path[GBS_SCRIPT_MAX_PATH], value_path[GBS_SCRIPT_MAX_PATH];
+    char type[32] = "";
+    if (!append_pointer(type_path, sizeof(type_path), pointer, "type") ||
+        !gbs_json_document_read_string(document, type_path, type, sizeof(type)))
+        return 1;
+
+    if (strcmp(type, "variable") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)))
+            return 1;
+        return resolve_variable(ctx, id, symbol, sizeof(symbol));
+    }
+
+    if (strcmp(type, "not") == 0 || strcmp(type, "rnd") == 0 ||
+        strcmp(type, "isqrt") == 0 || strcmp(type, "abs") == 0 ||
+        strcmp(type, "neg") == 0 || strcmp(type, "bNOT") == 0) {
+        char value[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(value, sizeof(value), pointer, "value")) return 1;
+        return discover_script_value_variables(ctx, document, value, depth + 1u);
+    }
+    if (strcmp(type, "add") == 0 || strcmp(type, "sub") == 0 ||
+        strcmp(type, "mul") == 0 || strcmp(type, "div") == 0 ||
+        strcmp(type, "mod") == 0 || strcmp(type, "eq") == 0 ||
+        strcmp(type, "ne") == 0 || strcmp(type, "lt") == 0 ||
+        strcmp(type, "gt") == 0 || strcmp(type, "lte") == 0 ||
+        strcmp(type, "gte") == 0 || strcmp(type, "min") == 0 ||
+        strcmp(type, "max") == 0 || strcmp(type, "and") == 0 ||
+        strcmp(type, "or") == 0 || strcmp(type, "atan2") == 0 ||
+        strcmp(type, "shl") == 0 || strcmp(type, "shr") == 0 ||
+        strcmp(type, "bAND") == 0 || strcmp(type, "bOR") == 0 ||
+        strcmp(type, "bXOR") == 0) {
+        char left[GBS_SCRIPT_MAX_PATH], right[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(left, sizeof(left), pointer, "valueA") ||
+            !append_pointer(right, sizeof(right), pointer, "valueB")) return 1;
+        if (!discover_script_value_variables(ctx, document, left, depth + 1u) ||
+            !discover_script_value_variables(ctx, document, right, depth + 1u)) return 0;
+    }
+    return 1;
+}
+
+static int variable_discovery_bridge(const GbsScriptSource *source,
+                                     const GbsScriptEvent *event,
+                                     void *context) {
+    ScContext *ctx = (ScContext *)context;
+    if (event->commented || strcmp(source->owner_type, "customEvent") == 0)
+        return 1;
+
+    char id[GBS_MODEL_TEXT_CAP] = "";
+    char symbol[SC_TEXT_CAP] = "";
+    if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
+        return reserve_all_global_variables(ctx);
+
+    if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0) {
+        char condition_pointer[GBS_SCRIPT_MAX_PATH];
+        if (!args_pointer(condition_pointer, sizeof(condition_pointer), event, "condition"))
+            return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                condition_pointer, 0u);
+    }
+
+    if (strcmp(event->command, "EVENT_SET_VALUE") == 0) {
+        if (!read_argument_string(event, "variable", id, sizeof(id)))
+            return 1;
+        if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
+
+        char value_pointer[GBS_SCRIPT_MAX_PATH];
+        if (!args_pointer(value_pointer, sizeof(value_pointer), event, "value"))
+            return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                value_pointer, 0u);
+    }
+
+    if (strcmp(event->command, "EVENT_IF_VALUE_COMPARE") == 0) {
+        char left_id[GBS_MODEL_TEXT_CAP] = "", right_id[GBS_MODEL_TEXT_CAP] = "";
+        char left[SC_TEXT_CAP] = "", right[SC_TEXT_CAP] = "";
+        if (!read_argument_string(event, "vectorX", left_id, sizeof(left_id)) ||
+            !read_argument_string(event, "vectorY", right_id, sizeof(right_id))) return 1;
+        return resolve_variable(ctx, left_id, left, sizeof(left)) &&
+               resolve_variable(ctx, right_id, right, sizeof(right));
+    }
+
+    if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_DEC_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_SET_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_IF_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_IF_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_IF_VALUE") == 0 ||
+        strcmp(event->command, "EVENT_ADD_FLAGS") == 0 ||
+        strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0 ||
+        strcmp(event->command, "EVENT_SET_FLAGS") == 0) {
+        if (read_argument_string(event, "variable", id, sizeof(id)))
+            return resolve_variable(ctx, id, symbol, sizeof(symbol));
+        return 1;
+    }
+
+    (void)source;
+    return 1;
+}
+
+static int script_event_bridge(const GbsScriptSource *source,
+                               const GbsScriptEvent *event,
+                               void *context) {
+    ScContext *ctx = (ScContext *)context;
+    char source_key[SC_PATH_CAP];
+    int is_scene_init = strcmp(source->owner_type, "scene") == 0 &&
+                        strcmp(source->script_key, "script") == 0;
+    int is_actor_start = strcmp(source->owner_type, "actor") == 0 &&
+                         strcmp(source->script_key, "startScript") == 0;
+    int key_length = is_scene_init || is_actor_start
+        ? snprintf(source_key, sizeof(source_key), "%s|scene_init", source->resource_path)
+        : snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
+                   source->resource_path, source->pointer,
+                   source->owner_type, source->script_key);
+    if (key_length < 0 || (size_t)key_length >= sizeof(source_key)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Script source key is too long");
+        return 0;
+    }
+
+    if (!ctx->current_open || strcmp(ctx->current_key, source_key) != 0) {
+        if (!finish_conditionals(ctx)) return 0;
+        if (!output_script(ctx)) return 0;
+        char symbol[SC_TEXT_CAP] = "";
+        int lock_script = 0, skip_script = 0;
+        if (!make_script_symbol(source, event, symbol, sizeof(symbol),
+                                &lock_script, &skip_script,
+                                ctx->error, sizeof(ctx->error))) return 0;
+        if (skip_script) return 1;
+        snprintf(ctx->current_key, sizeof(ctx->current_key), "%s", source_key);
+        snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s", symbol);
+        ctx->current_open = 1;
+        ctx->current_lock = lock_script;
+        ctx->next_sfx_index = 0;
+        ctx->sound_dependency_count = 0;
+        ctx->has_wait_local = 0;
+        ctx->has_random_local = 0;
+        ctx->has_wait_call = 0;
+        ctx->has_fade_dependency = 0;
+        ctx->current_scene_auto_fade = 0;
+        ctx->current_scene_auto_fade_speed = 1;
+        ctx->current_scene_manual_fade = 0;
+
+        if (is_scene_init || is_actor_start) {
+            char mode[16] = "";
+            if (!gbs_json_document_read_string(event->document, "/spriteMode",
+                                               mode, sizeof(mode)))
+                snprintf(mode, sizeof(mode), "%s", ctx->default_sprite_mode[0]
+                         ? ctx->default_sprite_mode : "8x16");
+            if (strcmp(mode, "8x8") != 0 && strcmp(mode, "8x16") != 0) {
+                snprintf(ctx->error, sizeof(ctx->error), "Scene has an unsupported sprite mode");
+                return 0;
+            }
+            if (!buffer_append(&ctx->body, "        VM_SET_SPRITE_MODE .MODE_%s\n", mode)) {
+                snprintf(ctx->error, sizeof(ctx->error), "Could not prepend scene sprite mode");
+                return 0;
+            }
+
+            GbsJsonValueType fade_type =
+                gbs_json_document_value_type(event->document, "/autoFadeSpeed");
+            if (fade_type == GBS_JSON_NULL) {
+                ctx->current_scene_auto_fade = 0;
+            } else if (fade_type == GBS_JSON_NUMBER) {
+                double fade = 1.0;
+                if (!gbs_json_document_read_number(event->document, "/autoFadeSpeed", &fade) ||
+                    floor(fade) != fade || fade < 0 || fade > 6) {
+                    snprintf(ctx->error, sizeof(ctx->error), "Scene automatic fade speed is invalid");
+                    return 0;
+                }
+                ctx->current_scene_auto_fade = 1;
+                ctx->current_scene_auto_fade_speed = (int)fade;
+            } else {
+                /* GB Studio's default is 1 when older resources omit this field. */
+                ctx->current_scene_auto_fade = 1;
+                ctx->current_scene_auto_fade_speed = 1;
+            }
+        }
+    }
+
+    if (!prepare_conditional_child(ctx, event)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not close GB Studio conditional branch");
+        return 0;
+    }
+
+    if (!event->commented && strcmp(event->command, "EVENT_FADE_IN") == 0 &&
+        (is_scene_init || ctx->current_scene_auto_fade))
+        ctx->current_scene_manual_fade = 1;
+
+    if (!compile_event(ctx, event)) {
+        char detail[sizeof(ctx->error)];
+        snprintf(detail, sizeof(detail), "%s",
+                 ctx->error[0] ? ctx->error : "Unknown GBVM event compilation error");
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "%s: %s '%s' (owner '%s', resource %s, field %s, event #%lu)",
+                 detail, source->owner_type, source->owner_name,
+                 source->owner_id, source->script_key, event->command,
+                 (unsigned long)event->ordinal);
+        return 0;
+    }
+    return 1;
+}
+
+int gbs_compile_project_scripts(const char *project_root,
+                                const char *build_root,
+                                GbsNativeCompileReport *report,
+                                char *error, size_t error_capacity) {
+    if (!project_root || !project_root[0] || !build_root || !build_root[0] || !report) {
+        set_error(error, error_capacity, "Missing project or generated build path");
+        return 0;
+    }
+    report->scripts_total = report->scripts_compiled = report->scripts_failed = 0;
+    if (error && error_capacity) error[0] = '\0';
+
+    GbsProject *project = (GbsProject *)malloc(sizeof(*project));
+    if (!project) {
+        set_error(error, error_capacity, "Not enough memory for project script compilation");
+        return 0;
+    }
+    if (!gbs_project_open(project_root, project) || project->truncated) {
+        free(project);
+        set_error(error, error_capacity, "Could not open the complete GB Studio project resource index");
+        return 0;
+    }
+
+    ScContext context;
+    memset(&context, 0, sizeof(context));
+    context.project = project;
+    snprintf(context.default_sprite_mode, sizeof(context.default_sprite_mode), "8x16");
+    char settings_path[SC_PATH_CAP];
+    if (snprintf(settings_path, sizeof(settings_path), "%s/project/settings.gbsres",
+                 project_root) < (int)sizeof(settings_path)) {
+        (void)gbs_json_read_string(settings_path, "spriteMode",
+                                   context.default_sprite_mode,
+                                   sizeof(context.default_sprite_mode));
+    }
+    int root_len = snprintf(context.build_root, sizeof(context.build_root), "%s", build_root);
+    if (root_len < 0 || (size_t)root_len >= sizeof(context.build_root)) {
+        free(project);
+        set_error(error, error_capacity, "Generated build root is too long");
+        return 0;
+    }
+
+    if (!load_project_variables(project, &context)) {
+        set_error(error, error_capacity, context.error);
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    GbsProjectScriptWalkStats variable_stats;
+    if (!gbs_project_script_walk_asset_order(
+            project, variable_discovery_bridge, &context, &variable_stats) ||
+        variable_stats.truncated || variable_stats.invalid_event_count ||
+        variable_stats.malformed_field_count) {
+        set_error(error, error_capacity,
+                  context.error[0] ? context.error :
+                  "Could not resolve the project's global variable references in desktop order");
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    GbsProjectScriptWalkStats stats;
+    int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
+    if (walk_ok && !finish_conditionals(&context)) {
+        snprintf(context.error, sizeof(context.error), "Could not finish nested GB Studio conditional branches");
+        walk_ok = 0;
+    }
+    int output_ok = walk_ok && output_script(&context);
+    int scene_init_ok = output_ok && compile_empty_scene_initializers(project, &context);
+    int globals_ok = scene_init_ok && write_global_tables(&context);
+    report->scripts_total = stats.script_count;
+    report->scripts_compiled = context.compiled_count;
+    if (!walk_ok || !output_ok || !scene_init_ok || !globals_ok || stats.truncated || stats.invalid_event_count ||
+        stats.malformed_field_count || stats.unresolved_custom_event_count) {
+        report->scripts_failed = 1;
+        set_error(error, error_capacity,
+                  context.error[0] ? context.error :
+                  "Project scripts are malformed, truncated, or contain unresolved custom events");
+        free(context.body.data);
+        free(context.emitted_symbols);
+        free(context.variables);
+        free(context.constants);
+        free(project);
+        return 0;
+    }
+
+    free(context.body.data);
+    free(context.emitted_symbols);
+    free(context.variables);
+    free(context.constants);
+    free(project);
+    set_error(error, error_capacity, "");
+    return 1;
+}
+) parser->position++;
+        size_t start = parser->position;
+        while (isalnum((unsigned char)parser->text[parser->position]) ||
+               parser->text[parser->position] == '_') parser->position++;
+        size_t length = parser->position - start;
+        if (!length || length >= SC_TEXT_CAP) {
+            snprintf(parser->ctx->error, sizeof(parser->ctx->error),
+                     "Expression contains an invalid variable name");
+            return 0;
+        }
+        char name[SC_TEXT_CAP], symbol[SC_TEXT_CAP], normalized[SC_TEXT_CAP];
+        memcpy(name, parser->text + start, length);
+        name[length] = '\0';
+        if (strcmp(name, "true") == 0 || strcmp(name, "false") == 0) {
+            return !parser->emit ||
+                buffer_append(&parser->ctx->body, "            .R_INT8 %d\n",
+                              strcmp(name, "true") == 0 ? 1 : 0);
+        }
+        to_asm_symbol(name, normalized, sizeof(normalized));
+        size_t index = parser->ctx->variable_count;
+        for (size_t i = 0; i < parser->ctx->variable_count; i++) {
+            if (strcmp(parser->ctx->variables[i].symbol, normalized) == 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index == parser->ctx->variable_count ||
+            !resolve_variable(parser->ctx, parser->ctx->variables[index].id,
+                              symbol, sizeof(symbol))) {
+            snprintf(parser->ctx->error, sizeof(parser->ctx->error),
+                     "Expression references unknown or unsupported variable '$%s'", name);
+            return 0;
+        }
+        return !parser->emit ||
+            buffer_append(&parser->ctx->body, "            .R_REF %s\n", symbol);
+    }
+    if (isdigit((unsigned char)ch)) {
+        char *end = NULL;
+        long value = strtol(parser->text + parser->position, &end, 10);
+        if (end == parser->text + parser->position || value < -32768 || value > 65535) {
+            snprintf(parser->ctx->error, sizeof(parser->ctx->error),
+                     "Expression integer is outside the GBVM range");
+            return 0;
+        }
+        parser->position = (size_t)(end - parser->text);
+        return !parser->emit ||
+            buffer_append(&parser->ctx->body, "            .R_INT16 %ld\n", value);
+    }
+    snprintf(parser->ctx->error, sizeof(parser->ctx->error),
+             "Expression contains an unexpected token near '%s'",
+             parser->text + parser->position);
+    return 0;
+}
+
+static int expression_parse_unary(ScExpressionParser *parser) {
+    expression_skip_space(parser);
+    if (parser->text[parser->position] == '!') {
+        parser->position++;
+        return expression_parse_unary(parser) && expression_emit(parser, ".NOT");
+    }
+    if (parser->text[parser->position] == '-') {
+        parser->position++;
+        return expression_parse_unary(parser) && expression_emit(parser, ".NEG");
+    }
+    if (parser->text[parser->position] == '+') {
+        parser->position++;
+        return expression_parse_unary(parser);
+    }
+    return expression_parse_primary(parser);
+}
+
+static int expression_parse_mul(ScExpressionParser *parser) {
+    if (!expression_parse_unary(parser)) return 0;
+    for (;;) {
+        expression_skip_space(parser);
+        char op = parser->text[parser->position];
+        const char *code = op == '*' ? ".MUL" : op == '/' ? ".DIV" : op == '%' ? ".MOD" : NULL;
+        if (!code) return 1;
+        parser->position++;
+        if (!expression_parse_unary(parser) || !expression_emit(parser, code)) return 0;
+    }
+}
+
+static int expression_parse_add(ScExpressionParser *parser) {
+    if (!expression_parse_mul(parser)) return 0;
+    for (;;) {
+        expression_skip_space(parser);
+        char op = parser->text[parser->position];
+        const char *code = op == '+' ? ".ADD" : op == '-' ? ".SUB" : NULL;
+        if (!code) return 1;
+        parser->position++;
+        if (!expression_parse_mul(parser) || !expression_emit(parser, code)) return 0;
+    }
+}
+
+static int expression_parse_compare(ScExpressionParser *parser) {
+    if (!expression_parse_add(parser)) return 0;
+    for (;;) {
+        expression_skip_space(parser);
+        const char *remaining = parser->text + parser->position;
+        const char *code = NULL;
+        size_t length = 0;
+        if (!strncmp(remaining, "==", 2)) { code = ".EQ"; length = 2; }
+        else if (!strncmp(remaining, "!=", 2)) { code = ".NE"; length = 2; }
+        else if (!strncmp(remaining, "<=", 2)) { code = ".LTE"; length = 2; }
+        else if (!strncmp(remaining, ">=", 2)) { code = ".GTE"; length = 2; }
+        else if (*remaining == '<') { code = ".LT"; length = 1; }
+        else if (*remaining == '>') { code = ".GT"; length = 1; }
+        if (!code) return 1;
+        parser->position += length;
+        if (!expression_parse_add(parser) || !expression_emit(parser, code)) return 0;
+    }
+}
+
+static int expression_parse_and(ScExpressionParser *parser) {
+    if (!expression_parse_compare(parser)) return 0;
+    for (;;) {
+        expression_skip_space(parser);
+        if (strncmp(parser->text + parser->position, "&&", 2) != 0) return 1;
+        parser->position += 2;
+        if (!expression_parse_compare(parser) || !expression_emit(parser, ".AND")) return 0;
+    }
+}
+
+static int expression_parse_or(ScExpressionParser *parser) {
+    if (!expression_parse_and(parser)) return 0;
+    for (;;) {
+        expression_skip_space(parser);
+        if (strncmp(parser->text + parser->position, "||", 2) != 0) return 1;
+        parser->position += 2;
+        if (!expression_parse_and(parser) || !expression_emit(parser, ".OR")) return 0;
+    }
+}
+
+static int compile_expression_rpn(ScContext *ctx, const char *expression, int emit) {
+    ScExpressionParser parser;
+    parser.ctx = ctx;
+    parser.text = expression && expression[0] ? expression : "0";
+    parser.position = 0;
+    parser.emit = emit;
+    if (!expression_parse_or(&parser)) return 0;
+    expression_skip_space(&parser);
+    if (parser.text[parser.position]) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Expression contains unsupported syntax near '%s'",
+                 parser.text + parser.position);
+        return 0;
+    }
+    return 1;
+}
+
 static int emit_script_value_assignment(ScContext *ctx,
                                         const GbsScriptEvent *event,
                                         const char *value_pointer,
