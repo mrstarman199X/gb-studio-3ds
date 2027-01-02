@@ -1679,6 +1679,9 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
     }
 
+    if (strcmp(event->command, "EVENT_RNG_SEED") == 0)
+        return buffer_append(&ctx->body, "        VM_RANDOMIZE\n");
+
     if (strcmp(event->command, "EVENT_SOUND_PLAY_EFFECT") == 0)
         return compile_sound_play_effect(ctx, event);
 
