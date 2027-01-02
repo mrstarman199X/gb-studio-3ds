@@ -25,6 +25,25 @@ static void read_settings(const char *root,char *title,char *author,char *cart,
     gbs_json_read_integer(path,"compilerPreset",preset);
     gbs_json_read_string(path,"romFilename",rom,64);
 }
+static void draw_settings(PrintConsole *top, PrintConsole *bottom,
+                           const char *title, const char *author,
+                           const char *cart, const char *mode,
+                           const char *direction, int move, int anim,
+                           const char *scene, int preset, const char *rom,
+                           int field, const char *message) {
+    consoleSelect(top); consoleClear();
+    printf("GB STUDIO - PROJECT SETTINGS\n\n");
+    printf("Title: %.38s\nAuthor: %.39s\nMapper: %s\nColor: %s\n",
+           title, author, cart, mode);
+    printf("Start direction: %s\nMove speed: %d\nAnimation speed: %d\n",
+           direction, move, anim);
+    printf("Default scene: %s\nCompiler preset: %d\nROM filename: %.38s\n",
+           scene, preset, rom);
+    consoleSelect(bottom); consoleClear();
+    printf("PROJECT SETTINGS\n\n");
+    for(int i=0;i<10;i++) printf("%s %s\n", i==field?">":" ", fields[i]);
+    printf("\n%.46s\n\nUP/DOWN: select\nA: edit/save   B: return", message);
+}
 void run_settings_editor(const char *root,PrintConsole *top,PrintConsole *bottom) {
     char title[96]="",author[96]="",cart[16]="mbc5",mode[16]="mono";
     char direction[16]="down",scene[24]="TOPDOWN",rom[64]="";
@@ -34,6 +53,8 @@ void run_settings_editor(const char *root,PrintConsole *top,PrintConsole *bottom
     snprintf(settings_file,sizeof(settings_file),"%s/project/settings.gbsres",root);
     read_settings(root,title,author,cart,mode,direction,&move,&anim,scene,&preset,rom);
     const char *message="Select a setting and press A to edit.";
+    draw_settings(top,bottom,title,author,cart,mode,direction,move,anim,
+                  scene,preset,rom,field,message);
     while(aptMainLoop()) {
         hidScanInput(); u32 down=hidKeysDown();
         if(down&KEY_B) break;
@@ -81,15 +102,10 @@ void run_settings_editor(const char *root,PrintConsole *top,PrintConsole *bottom
             }
             message=ok?"Setting saved to the original GB Studio project file.":"Could not save this setting.";
         }
-        consoleSelect(top);consoleClear();
-        printf("GB STUDIO - PROJECT SETTINGS\n\n");
-        printf("Title: %s\nAuthor: %s\nMapper: %s\nColor: %s\n",title,author,cart,mode);
-        printf("Start direction: %s\nMove speed: %d\nAnimation speed: %d\n",direction,move,anim);
-        printf("Default scene: %s\nCompiler preset: %d\nROM filename: %s\n",scene,preset,rom);
-        consoleSelect(bottom);consoleClear();
-        printf("PROJECT SETTINGS\n\n");
-        for(int i=0;i<10;i++)printf("%s %s\n",i==field?">":" ",fields[i]);
-        printf("\n%s\n\nUP/DOWN: select\nA: edit/save   B: return");
+        if (down) {
+            draw_settings(top,bottom,title,author,cart,mode,direction,move,anim,
+                          scene,preset,rom,field,message);
+        }
         gspWaitForVBlank();
     }
 }
