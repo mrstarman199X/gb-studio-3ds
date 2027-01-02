@@ -63,6 +63,7 @@ typedef struct {
     ScBuffer body;
     int current_open;
     int current_lock;
+    int current_return_far;
     int has_wait_local;
     int has_random_local;
     int has_wait_call;
@@ -84,6 +85,8 @@ typedef struct {
     ScSoundDependency sound_dependencies[64];
     size_t sound_dependency_count;
     ScEmittedSymbol *emitted_symbols;
+    ScEmittedSymbol script_dependencies[64];
+    size_t script_dependency_count;
     ScConditionalFrame conditional_stack[GBS_SCRIPT_MAX_DEPTH + 1];
     size_t conditional_depth;
     size_t emitted_symbol_count;
@@ -659,6 +662,10 @@ static int output_script(ScContext *ctx) {
         if (fprintf(source, ".globl ___bank_%s, _%s, ___mute_mask_%s\n",
                     symbol, symbol, symbol) < 0) ok = 0;
     }
+    for (size_t i = 0; ok && i < ctx->script_dependency_count; i++) {
+        const char *symbol = ctx->script_dependencies[i].symbol;
+        if (fprintf(source, ".globl ___bank_%s, _%s\n", symbol, symbol) < 0) ok = 0;
+    }
     if (ok && fputs("\n.area _CODE_255\n", source) < 0) ok = 0;
     if (ok && ctx->has_wait_local &&
         fputs(".LOCAL_TMP0_WAIT_ARGS = -1\n", source) < 0) ok = 0;
@@ -675,7 +682,7 @@ static int output_script(ScContext *ctx) {
         fputs("        VM_RESERVE 1\n", source) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
-    if (ok && fputs("        VM_STOP\n", source) < 0) ok = 0;
+    if (ok && fputs(ctx->current_return_far ? "        VM_RET_FAR\n" : "        VM_STOP\n", source) < 0) ok = 0;
     if (fclose(source) != 0) ok = 0;
     if (!ok) {
         remove(source_tmp);
@@ -726,6 +733,8 @@ static int output_script(ScContext *ctx) {
     ctx->current_symbol[0] = '\0';
     ctx->current_open = 0;
     ctx->current_lock = 0;
+    ctx->current_return_far = 0;
+    ctx->script_dependency_count = 0;
     ctx->has_wait_local = 0;
     ctx->has_random_local = 0;
     ctx->has_wait_call = 0;
@@ -857,8 +866,22 @@ static int make_script_symbol(const GbsScriptSource *source,
         }
         suffix = "interact";
         *lock_script = 1;
-    } else if (strcmp(source->owner_type, "customEvent") == 0 ||
-               strcmp(source->owner_type, "actorPrefab") == 0 ||
+    } else if (strcmp(source->owner_type, "customEvent") == 0) {
+        if (!gbs_json_document_read_string(event->document, "/symbol",
+                                           owner_symbol, sizeof(owner_symbol)) ||
+            !safe_symbol(owner_symbol)) {
+            set_error(error, error_cap, "Custom event has a missing or unsafe GBVM symbol");
+            return 0;
+        }
+        if (strlen(owner_symbol) >= cap) {
+            set_error(error, error_cap, "Custom event symbol is too long");
+            return 0;
+        }
+        snprintf(symbol, cap, "%s", owner_symbol);
+        *lock_script = 0;
+        *skip_script = 0;
+        return 1;
+    } else if (strcmp(source->owner_type, "actorPrefab") == 0 ||
                strcmp(source->owner_type, "triggerPrefab") == 0) {
         *skip_script = 1;
         return 1;
@@ -2733,7 +2756,7 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
                                      const GbsScriptEvent *event,
                                      void *context) {
     ScContext *ctx = (ScContext *)context;
-    if (event->commented || strcmp(source->owner_type, "customEvent") == 0)
+    if (event->commented)
         return 1;
 
     char id[GBS_MODEL_TEXT_CAP] = "";
@@ -2828,6 +2851,8 @@ static int script_event_bridge(const GbsScriptSource *source,
         snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s", symbol);
         ctx->current_open = 1;
         ctx->current_lock = lock_script;
+        ctx->current_return_far = strcmp(source->owner_type, "customEvent") == 0;
+        ctx->script_dependency_count = 0;
         ctx->next_sfx_index = 0;
         ctx->sound_dependency_count = 0;
         ctx->has_wait_local = 0;
