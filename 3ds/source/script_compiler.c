@@ -66,6 +66,8 @@ typedef struct {
     int current_return_far;
     int has_wait_local;
     int has_random_local;
+    int has_camera_local;
+    int has_camera_dependency;
     int has_wait_call;
     int has_fade_dependency;
     int has_text_dependency;
@@ -651,6 +653,8 @@ static int output_script(ScContext *ctx) {
         ctx->current_symbol) >= 0;
     if (ok && ctx->has_wait_call &&
         fputs(".globl b_wait_frames, _wait_frames\n", source) < 0) ok = 0;
+    if (ok && ctx->has_camera_dependency &&
+        fputs(".globl b_camera_shake_frames, _camera_shake_frames\n", source) < 0) ok = 0;
     if (ok && ctx->has_fade_dependency &&
         fputs(".globl _fade_frames_per_step\n", source) < 0) ok = 0;
     if (ok && ctx->has_text_dependency &&
@@ -671,6 +675,8 @@ static int output_script(ScContext *ctx) {
         fputs(".LOCAL_TMP0_WAIT_ARGS = -1\n", source) < 0) ok = 0;
     if (ok && ctx->has_random_local &&
         fputs(".LOCAL_TMP0_RAND = -1\n", source) < 0) ok = 0;
+    if (ok && ctx->has_camera_local &&
+        fputs(".LOCAL_TMP0_CAMERA_SHAKE_ARGS = -3\n", source) < 0) ok = 0;
     if (ok && fprintf(source,
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
@@ -678,8 +684,8 @@ static int output_script(ScContext *ctx) {
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && (ctx->has_wait_local || ctx->has_random_local) &&
-        fputs("        VM_RESERVE 1\n", source) < 0) ok = 0;
+    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local) &&
+        fprintf(source, "        VM_RESERVE %d\n", ctx->has_camera_local ? 3 : 1) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
     if (ok && fputs(ctx->current_return_far ? "        VM_RET_FAR\n" : "        VM_STOP\n", source) < 0) ok = 0;
@@ -737,6 +743,8 @@ static int output_script(ScContext *ctx) {
     ctx->script_dependency_count = 0;
     ctx->has_wait_local = 0;
     ctx->has_random_local = 0;
+    ctx->has_camera_local = 0;
+    ctx->has_camera_dependency = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
     ctx->has_text_dependency = 0;
