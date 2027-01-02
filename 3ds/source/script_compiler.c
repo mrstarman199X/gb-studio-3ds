@@ -2318,6 +2318,17 @@ static int compile_event_loop(ScContext *ctx,
 }
 
 
+static int read_argument_number_default(const GbsScriptEvent *event,
+                                        const char *key, double fallback,
+                                        double *value) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    *value = fallback;
+    if (!args_pointer(pointer, sizeof(pointer), event, key)) return 0;
+    GbsJsonValueType type = gbs_json_document_value_type(event->document, pointer);
+    if (type == GBS_JSON_INVALID || type == GBS_JSON_NULL) return 1;
+    return read_script_number(event->document, pointer, fallback, value);
+}
+
 static int read_argument_integer_default(const GbsScriptEvent *event,
                                          const char *key, int fallback,
                                          int *value) {
@@ -3231,7 +3242,7 @@ static int read_argument_string_array(const GbsScriptEvent *event,
                                       const char *const *allowed,
                                       size_t allowed_count,
                                       unsigned *mask,
-                                      unsigned *bits,
+                                      const unsigned *bits,
                                       char *error, size_t error_capacity) {
     char pointer[GBS_SCRIPT_MAX_PATH];
     size_t count = 0;
