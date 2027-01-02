@@ -52,6 +52,7 @@ typedef struct {
     char false_label[SC_TEXT_CAP];
     char end_label[SC_TEXT_CAP];
     int is_loop;
+    int is_param;
     int true_branch_started;
     int false_branch_started;
 } ScConditionalFrame;
@@ -70,6 +71,7 @@ typedef struct {
     int has_camera_dependency;
     int has_array_local;
     int has_actor_local;
+    int has_param_local;
     int has_wait_call;
     int has_fade_dependency;
     int has_text_dependency;
@@ -722,6 +724,8 @@ static int output_script(ScContext *ctx) {
         fputs(".LOCAL_TMP0_ARRAY_PTR = -1\n", source) < 0) ok = 0;
     if (ok && ctx->has_actor_local &&
         fputs(".LOCAL_TMP0_ACTOR = -4\n", source) < 0) ok = 0;
+    if (ok && ctx->has_param_local &&
+        fputs(".LOCAL_TMP0_PARAM = -1\n", source) < 0) ok = 0;
     if (ok && fprintf(source,
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
@@ -729,7 +733,7 @@ static int output_script(ScContext *ctx) {
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local) &&
+    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
         fprintf(source, "        VM_RESERVE %d\n",
                 ctx->has_actor_local ? 4 : (ctx->has_camera_local ? 3 : 1)) < 0) ok = 0;
     if (ok && ctx->body.length &&
@@ -793,6 +797,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_camera_dependency = 0;
     ctx->has_array_local = 0;
     ctx->has_actor_local = 0;
+    ctx->has_param_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
     ctx->has_text_dependency = 0;
@@ -1896,6 +1901,20 @@ static int compile_variables_reset(ScContext *ctx) {
 static int close_conditional_frame(ScContext *ctx) {
     if (!ctx->conditional_depth) return 1;
     ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_param) {
+        if (frame->true_branch_started) {
+            if (!buffer_append(&ctx->body,
+                "        VM_STOP\n"
+                "%s$:\n", frame->false_label)) return 0;
+        } else {
+            if (!buffer_append(&ctx->body,
+                "%s$:\n"
+                "        VM_STOP\n"
+                "%s$:\n", frame->true_label, frame->false_label)) return 0;
+        }
+        ctx->conditional_depth--;
+        return 1;
+    }
     if (frame->is_loop == 2) {
         if (!buffer_append(&ctx->body,
             "        VM_JUMP %s$\n"
@@ -2996,10 +3015,44 @@ static int compile_actor_anim_tick(ScContext *ctx,
                          tick);
 }
 
+static int compile_internal_if_param(ScContext *ctx,
+                                      const GbsScriptEvent *event) {
+    int parameter = 0, value = 0;
+    if (!read_argument_integer_default(event, "parameter", 0, &parameter) ||
+        !read_argument_integer_default(event, "value", 0, &value) ||
+        parameter < 0 || parameter > 255 || value < 0 || value > 65535) {
+        snprintf(ctx->error, sizeof(ctx->error), "Internal parameter branch has invalid parameter or value");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Parameter branch nesting exceeds GB Studio's script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_param = 1;
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "PARAM_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "PARAM_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Parameter branch label is too long");
+        return 0;
+    }
+    ctx->has_param_local = 1;
+    return buffer_append(&ctx->body,
+        "        VM_GET_TLOCAL .LOCAL_TMP0_PARAM, %d\n"
+        "        VM_IF_CONST .EQ, .LOCAL_TMP0_PARAM, %d, %s$, 0\n",
+        parameter, value, frame->true_label);
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
 
+    if (strcmp(event->command, "INTERNAL_IF_PARAM") == 0)
+        return compile_internal_if_param(ctx, event);
     if (strcmp(event->command, "EVENT_LOOP") == 0)
         return compile_event_loop(ctx, event);
     if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0)
@@ -3503,6 +3556,7 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->has_random_local = 0;
         ctx->has_array_local = 0;
         ctx->has_actor_local = 0;
+        ctx->has_param_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
         ctx->current_scene_auto_fade = 0;
