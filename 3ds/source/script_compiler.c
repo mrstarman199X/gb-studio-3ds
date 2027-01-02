@@ -1637,8 +1637,8 @@ static int close_conditional_frame(ScContext *ctx) {
     ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
     if (frame->is_loop) {
         if (!buffer_append(&ctx->body,
-            "        VM_IDLE\\n"
-            "        VM_JUMP %s$\\n", frame->true_label)) return 0;
+            "        VM_IDLE\n"
+            "        VM_JUMP %s$\n", frame->true_label)) return 0;
         ctx->conditional_depth--;
         return 1;
     }
@@ -1699,7 +1699,7 @@ static int compile_event_loop(ScContext *ctx,
         snprintf(ctx->error, sizeof(ctx->error), "Loop label is too long");
         return 0;
     }
-    return buffer_append(&ctx->body, "%s$:\\n", frame->true_label);
+    return buffer_append(&ctx->body, "%s$:\n", frame->true_label);
 }
 
 static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
