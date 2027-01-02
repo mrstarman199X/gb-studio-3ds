@@ -1368,13 +1368,72 @@ static int emit_script_value_rpn(ScContext *ctx,
 
     if (strcmp(value_type, "variable") == 0) {
         char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        char index_path[GBS_SCRIPT_MAX_PATH];
         if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
             !gbs_json_document_read_string(document, value_path, id, sizeof(id)) ||
-            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
-            if (!ctx->error[0])
-                snprintf(ctx->error, sizeof(ctx->error), "ScriptValue variable reference is invalid");
+            !append_pointer(index_path, sizeof(index_path), pointer, "index")) {
+            snprintf(ctx->error, sizeof(ctx->error), "ScriptValue variable reference is malformed");
             return 0;
         }
+        GbsJsonValueType index_type =
+            gbs_json_document_value_type(document, index_path);
+        ScVariable *array_variable = NULL;
+        for (size_t i = 0; i < ctx->variable_count; i++) {
+            if (strcmp(ctx->variables[i].id, id) == 0) {
+                array_variable = &ctx->variables[i];
+                break;
+            }
+        }
+        if (array_variable && array_variable->is_array) {
+            if (index_type == GBS_JSON_INVALID) {
+                snprintf(ctx->error, sizeof(ctx->error), "Array ScriptValue requires an index");
+                return 0;
+            }
+            if (!reserve_array_variable(ctx, id, &array_variable)) return 0;
+            if (index_type == GBS_JSON_OBJECT) {
+                char index_type_path[GBS_SCRIPT_MAX_PATH], index_kind[32] = "";
+                double fixed_index = 0;
+                if (append_pointer(index_type_path, sizeof(index_type_path), index_path, "type") &&
+                    gbs_json_document_read_string(document, index_type_path,
+                                                  index_kind, sizeof(index_kind)) &&
+                    strcmp(index_kind, "number") == 0) {
+                    char index_value_path[GBS_SCRIPT_MAX_PATH];
+                    if (!append_pointer(index_value_path, sizeof(index_value_path),
+                                        index_path, "value") ||
+                        !gbs_json_document_read_number(document, index_value_path, &fixed_index) ||
+                        floor(fixed_index) != fixed_index || fixed_index < 0 ||
+                        fixed_index >= (double)array_variable->length) {
+                        snprintf(ctx->error, sizeof(ctx->error), "Array ScriptValue index is outside the declared array length");
+                        return 0;
+                    }
+                }
+            } else if (index_type == GBS_JSON_NUMBER) {
+                double fixed_index = 0;
+                if (!gbs_json_document_read_number(document, index_path, &fixed_index) ||
+                    floor(fixed_index) != fixed_index || fixed_index < 0 ||
+                    fixed_index >= (double)array_variable->length) {
+                    snprintf(ctx->error, sizeof(ctx->error), "Array ScriptValue index is outside the declared array length");
+                    return 0;
+                }
+            } else {
+                snprintf(ctx->error, sizeof(ctx->error), "Array ScriptValue index has an invalid type");
+                return 0;
+            }
+            ctx->has_array_local = 1;
+            if (!emit_script_value_rpn(ctx, document, index_path, depth + 1u) ||
+                !buffer_append(&ctx->body,
+                    "            .R_INT16 %s\n"
+                    "            .R_OPERATOR .ADD\n"
+                    "            .R_REF_SET .LOCAL_TMP0_ARRAY_PTR\n"
+                    "            .R_REF_IND .LOCAL_TMP0_ARRAY_PTR\n",
+                    array_variable->symbol)) return 0;
+            return 1;
+        }
+        if (index_type != GBS_JSON_INVALID) {
+            snprintf(ctx->error, sizeof(ctx->error), "A scalar variable cannot be indexed");
+            return 0;
+        }
+        if (!resolve_variable(ctx, id, symbol, sizeof(symbol))) return 0;
         return buffer_append(&ctx->body, "            .R_REF %s\n", symbol);
     }
     if (strcmp(value_type, "constant") == 0) {
