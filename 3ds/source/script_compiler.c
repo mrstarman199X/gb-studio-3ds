@@ -2965,6 +2965,37 @@ static int compile_actor_set_sprite(ScContext *ctx,
         symbol, symbol);
 }
 
+
+static int compile_actor_visibility(ScContext *ctx,
+                                    const GbsScriptEvent *event, int hidden) {
+    int actor_index = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
+    return buffer_append(&ctx->body, "        VM_ACTOR_SET_HIDDEN .LOCAL_TMP0_ACTOR, %d\n",
+                         hidden ? 1 : 0);
+}
+
+static int compile_actor_update_state(ScContext *ctx,
+                                      const GbsScriptEvent *event, int start) {
+    int actor_index = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
+    return buffer_append(&ctx->body, "        %s .LOCAL_TMP0_ACTOR\n",
+                         start ? "VM_ACTOR_BEGIN_UPDATE" : "VM_ACTOR_TERMINATE_UPDATE");
+}
+
+static int compile_actor_anim_tick(ScContext *ctx,
+                                   const GbsScriptEvent *event) {
+    int actor_index = 0, tick = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_integer_default(event, "tick", 0, &tick) ||
+        tick < 0 || tick > 255) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor animation tick is invalid");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+                         "        VM_ACTOR_SET_ANIM_TICK .LOCAL_TMP0_ACTOR, %d\n",
+                         tick);
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
@@ -3007,6 +3038,16 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_actor_activate(ctx, event, 0);
     if (strcmp(event->command, "EVENT_ACTOR_SET_SPRITE") == 0)
         return compile_actor_set_sprite(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_HIDE") == 0)
+        return compile_actor_visibility(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_ACTOR_SHOW") == 0)
+        return compile_actor_visibility(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_START_UPDATE") == 0)
+        return compile_actor_update_state(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_ACTOR_STOP_UPDATE") == 0)
+        return compile_actor_update_state(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_ANIM_TICK") == 0)
+        return compile_actor_anim_tick(ctx, event);
     if (strcmp(event->command, "EVENT_TEXT_SET_ANIMATION_SPEED") == 0)
         return compile_text_animation_speed(ctx, event);
     if (strcmp(event->command, "EVENT_AWAIT_INPUT") == 0)
