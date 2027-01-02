@@ -1309,6 +1309,12 @@ static int emit_script_value_rpn(ScContext *ctx,
     else if (strcmp(value_type, "mul") == 0) operator = ".MUL";
     else if (strcmp(value_type, "div") == 0) operator = ".DIV";
     else if (strcmp(value_type, "mod") == 0) operator = ".MOD";
+    else if (strcmp(value_type, "eq") == 0) operator = ".EQ";
+    else if (strcmp(value_type, "ne") == 0) operator = ".NE";
+    else if (strcmp(value_type, "lt") == 0) operator = ".LT";
+    else if (strcmp(value_type, "gt") == 0) operator = ".GT";
+    else if (strcmp(value_type, "lte") == 0) operator = ".LTE";
+    else if (strcmp(value_type, "gte") == 0) operator = ".GTE";
     else {
         snprintf(ctx->error, sizeof(ctx->error),
                  "ScriptValue type '%s' is not yet supported by the native RPN compiler",
@@ -2177,7 +2183,10 @@ static int discover_script_value_variables(ScContext *ctx,
 
     if (strcmp(type, "add") == 0 || strcmp(type, "sub") == 0 ||
         strcmp(type, "mul") == 0 || strcmp(type, "div") == 0 ||
-        strcmp(type, "mod") == 0) {
+        strcmp(type, "mod") == 0 || strcmp(type, "eq") == 0 ||
+        strcmp(type, "ne") == 0 || strcmp(type, "lt") == 0 ||
+        strcmp(type, "gt") == 0 || strcmp(type, "lte") == 0 ||
+        strcmp(type, "gte") == 0) {
         char left[GBS_SCRIPT_MAX_PATH], right[GBS_SCRIPT_MAX_PATH];
         if (!append_pointer(left, sizeof(left), pointer, "valueA") ||
             !append_pointer(right, sizeof(right), pointer, "valueB")) return 1;
