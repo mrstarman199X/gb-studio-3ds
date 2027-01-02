@@ -2682,8 +2682,15 @@ static int compile_camera_move(ScContext *ctx, const GbsScriptEvent *event) {
         snprintf(ctx->error, sizeof(ctx->error), "Camera movement units must be tiles or pixels");
         return 0;
     }
-    if (!read_argument_number_default(event, "speed", 1.0, &speed) ||
-        !isfinite(speed) || speed < 0.0 || speed > 255.0) {
+    char speed_pointer[GBS_SCRIPT_MAX_PATH];
+    if (args_pointer(speed_pointer, sizeof(speed_pointer), event, "speed") &&
+        gbs_json_document_value_type(event->document, speed_pointer) == GBS_JSON_NULL)
+        speed = 0.0;
+    else if (!read_argument_number_default(event, "speed", 1.0, &speed)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera movement speed is malformed");
+        return 0;
+    }
+    if (!isfinite(speed) || speed < 0.0 || speed > 255.0) {
         snprintf(ctx->error, sizeof(ctx->error), "Camera movement speed must be from 0 to 255");
         return 0;
     }
@@ -3535,24 +3542,37 @@ static int compile_actor_move(ScContext *ctx, const GbsScriptEvent *event,
         snprintf(ctx->error, sizeof(ctx->error), "Actor movement type is invalid");
         return 0;
     }
-    if (!read_argument_string_array(event, "collideWith",
-                                    collision_names, 2,
-                                    &collision_mask, collision_values,
-                                    ctx->error, sizeof(ctx->error)) ||
-        !read_argument_string_array(event, "lockDirection",
-                                    lock_names, 2,
-                                    &lock_mask, lock_values,
-                                    ctx->error, sizeof(ctx->error))) {
-        char collision_pointer[GBS_SCRIPT_MAX_PATH];
+    char collision_pointer[GBS_SCRIPT_MAX_PATH];
+    GbsJsonValueType collision_type = args_pointer(collision_pointer, sizeof(collision_pointer), event, "collideWith")
+        ? gbs_json_document_value_type(event->document, collision_pointer) : GBS_JSON_INVALID;
+    if (collision_type == GBS_JSON_INVALID || collision_type == GBS_JSON_NULL) {
+        collision_mask = 1u; /* GB Studio default: collide with walls. */
+    } else if (collision_type == GBS_JSON_ARRAY) {
+        if (!read_argument_string_array(event, "collideWith",
+                                        collision_names, 2,
+                                        &collision_mask, collision_values,
+                                        ctx->error, sizeof(ctx->error))) return 0;
+    } else {
         int old_collision = 0;
-        if (args_pointer(collision_pointer, sizeof(collision_pointer), event, "collideWith") &&
-            gbs_json_document_read_boolean(event->document, collision_pointer, &old_collision)) {
-            collision_mask = old_collision ? 4u : 0u;
-            lock_mask = 0;
-            ctx->error[0] = '\0';
-        } else {
+        if (!gbs_json_document_read_boolean(event->document, collision_pointer, &old_collision)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Actor collision setting is malformed");
             return 0;
         }
+        collision_mask = old_collision ? 4u : 0u;
+    }
+    char lock_pointer[GBS_SCRIPT_MAX_PATH];
+    GbsJsonValueType lock_type = args_pointer(lock_pointer, sizeof(lock_pointer), event, "lockDirection")
+        ? gbs_json_document_value_type(event->document, lock_pointer) : GBS_JSON_INVALID;
+    if (lock_type == GBS_JSON_INVALID || lock_type == GBS_JSON_NULL) {
+        lock_mask = 0;
+    } else if (lock_type == GBS_JSON_ARRAY) {
+        if (!read_argument_string_array(event, "lockDirection",
+                                        lock_names, 2,
+                                        &lock_mask, lock_values,
+                                        ctx->error, sizeof(ctx->error))) return 0;
+    } else {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor lockDirection must be an array");
+        return 0;
     }
     if (collision_mask & 1u)
         strncat(attr, ".ACTOR_ATTR_CHECK_COLL_WALLS", sizeof(attr) - strlen(attr) - 1u);
