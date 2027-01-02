@@ -2207,7 +2207,7 @@ static int compile_input_await(ScContext *ctx, const GbsScriptEvent *event) {
 static int compile_camera_shake(ScContext *ctx, const GbsScriptEvent *event) {
     char units[16] = "time", direction[24] = "horizontal";
     char pointer[GBS_SCRIPT_MAX_PATH];
-    double duration = 0.5, magnitude = 5.0;
+    double duration = 0.5;
     if (!read_argument_string(event, "units", units, sizeof(units)))
         snprintf(units, sizeof(units), "time");
     const char *duration_key = strcmp(units, "frames") == 0 ? "frames" : "time";
@@ -2218,12 +2218,11 @@ static int compile_camera_shake(ScContext *ctx, const GbsScriptEvent *event) {
     if (!args_pointer(pointer, sizeof(pointer), event, duration_key) ||
         !read_script_number(event->document, pointer,
                             strcmp(units, "frames") == 0 ? 30.0 : 0.5,
-                            &duration) ||
-        !read_argument_string(event, "shakeDirection", direction, sizeof(direction))) {
-        if (!ctx->error[0])
-            snprintf(ctx->error, sizeof(ctx->error), "Camera shake duration or direction is malformed");
+                            &duration)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera shake duration is malformed");
         return 0;
     }
+    (void)read_argument_string(event, "shakeDirection", direction, sizeof(direction));
     double frame_value = strcmp(units, "frames") == 0 ? duration : ceil(duration * 60.0);
     if (frame_value < 0 || frame_value > 3600 || floor(frame_value) != frame_value) {
         snprintf(ctx->error, sizeof(ctx->error), "Camera shake duration is outside 0-3600 frames");
@@ -2239,10 +2238,8 @@ static int compile_camera_shake(ScContext *ctx, const GbsScriptEvent *event) {
         snprintf(ctx->error, sizeof(ctx->error), "Camera shake direction is unsupported");
         return 0;
     }
-    if (!args_pointer(pointer, sizeof(pointer), event, "magnitude") ||
-        !read_script_number(event->document, pointer, 5.0, &magnitude) ||
-        floor(magnitude) != magnitude || magnitude < 0 || magnitude > 255) {
-        snprintf(ctx->error, sizeof(ctx->error), "Camera shake magnitude must be an integer from 0 to 255 in this compiler build");
+    if (!args_pointer(pointer, sizeof(pointer), event, "magnitude")) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera shake magnitude is missing");
         return 0;
     }
     ctx->has_camera_local = 1;
@@ -2250,12 +2247,13 @@ static int compile_camera_shake(ScContext *ctx, const GbsScriptEvent *event) {
     if (!buffer_append(&ctx->body,
         "        VM_SET_CONST .LOCAL_TMP0_CAMERA_SHAKE_ARGS, %.0f\n"
         "        VM_SET_CONST ^/(.LOCAL_TMP0_CAMERA_SHAKE_ARGS + 1)/, %s\n"
-        "        VM_RPN\n"
-        "            .R_INT16 %.0f\n"
-        "            .R_REF_SET ^/(.LOCAL_TMP0_CAMERA_SHAKE_ARGS + 2)/\n"
-        "            .R_STOP\n"
-        "        VM_INVOKE b_camera_shake_frames, _camera_shake_frames, 0, .LOCAL_TMP0_CAMERA_SHAKE_ARGS\n",
-        frame_value, axis, magnitude)) return 0;
+        "        VM_RPN\n", frame_value, axis) ||
+        !emit_script_value_rpn(ctx, event->document, pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET ^/(.LOCAL_TMP0_CAMERA_SHAKE_ARGS + 2)/\n"
+            "            .R_STOP\n"
+            "        VM_INVOKE b_camera_shake_frames, _camera_shake_frames, 0, .LOCAL_TMP0_CAMERA_SHAKE_ARGS\n"))
+        return 0;
     return 1;
 }
 
@@ -2820,6 +2818,8 @@ static int compile_empty_scene_initializers(const GbsProject *project,
         ctx->current_lock = 1;
         ctx->has_wait_local = 0;
         ctx->has_random_local = 0;
+        ctx->has_camera_local = 0;
+        ctx->has_camera_dependency = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
         ctx->current_scene_manual_fade = 0;
@@ -2933,6 +2933,14 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
         if (!read_argument_string(event, "expression", expression, sizeof(expression)))
             return 1;
         return compile_expression_rpn(ctx, expression, 0);
+    }
+
+    if (strcmp(event->command, "EVENT_CAMERA_SHAKE") == 0) {
+        char magnitude_pointer[GBS_SCRIPT_MAX_PATH];
+        if (!args_pointer(magnitude_pointer, sizeof(magnitude_pointer), event, "magnitude"))
+            return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                magnitude_pointer, 0u);
     }
 
     if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0) {
