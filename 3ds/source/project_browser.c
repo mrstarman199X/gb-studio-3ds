@@ -520,7 +520,7 @@ void run_project_browser_mode(PrintConsole *top_console,
             if (project_count > 0) {
                 const ProjectEntry *selected = &projects[selected_project];
                 printf("\x1b[7;1HSelected:");
-                printf("\x1b[8;1H%s", selected->folder);
+                printf("\x1b[8;1H%.44s", selected->folder);
                 printf("\x1b[10;1HProject file:");
                 printf("\x1b[11;1Hproject.gbsproj");
             } else {
@@ -537,7 +537,7 @@ void run_project_browser_mode(PrintConsole *top_console,
             for (int row = 0; row < PROJECTS_PER_PAGE; row++) {
                 int index = page_start + row;
                 if (index >= project_count) break;
-                printf("\x1b[%d;2H%s %s", 3 + row * 2,
+                printf("\x1b[%d;2H%s %.43s", 3 + row * 2,
                        index == selected_project ? ">" : " ",
                        projects[index].folder);
             }
