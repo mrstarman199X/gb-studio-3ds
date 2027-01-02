@@ -68,6 +68,7 @@ typedef struct {
     int has_random_local;
     int has_camera_local;
     int has_camera_dependency;
+    int has_array_local;
     int has_wait_call;
     int has_fade_dependency;
     int has_text_dependency;
@@ -466,6 +467,44 @@ static int resolve_variable(ScContext *ctx, const char *raw_id,
     return 1;
 }
 
+static int reserve_array_variable(ScContext *ctx, const char *raw_id,
+                                  ScVariable **variable_out) {
+    ScVariable *variable = NULL;
+    for (size_t i = 0; i < ctx->variable_count; i++) {
+        if (strcmp(ctx->variables[i].id, raw_id) == 0) {
+            variable = &ctx->variables[i];
+            break;
+        }
+    }
+    if (!variable || !variable->is_array || !variable->length) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Array reference %s does not identify a declared array", raw_id);
+        return 0;
+    }
+    if (strstr(variable->id, "__L") != NULL) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Entity-local array references are not supported by this compiler pass");
+        return 0;
+    }
+    if (!safe_symbol(variable->symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Array reference has an invalid GBVM symbol");
+        return 0;
+    }
+    if (!variable->used) {
+        size_t allocation = variable->length;
+        if (allocation > 256u || ctx->next_variable_offset > 256u - allocation) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Referenced arrays exceed the 256-byte GBVM global variable area");
+            return 0;
+        }
+        variable->used = 1;
+        variable->offset = ctx->next_variable_offset;
+        ctx->next_variable_offset += allocation;
+    }
+    *variable_out = variable;
+    return 1;
+}
+
 static int resolve_constant(ScContext *ctx, const char *id,
                             char *symbol, size_t symbol_capacity) {
     for (size_t i = 0; i < ctx->constant_count; i++) {
@@ -677,6 +716,8 @@ static int output_script(ScContext *ctx) {
         fputs(".LOCAL_TMP0_RAND = -1\n", source) < 0) ok = 0;
     if (ok && ctx->has_camera_local &&
         fputs(".LOCAL_TMP0_CAMERA_SHAKE_ARGS = -3\n", source) < 0) ok = 0;
+    if (ok && ctx->has_array_local &&
+        fputs(".LOCAL_TMP0_ARRAY_PTR = -1\n", source) < 0) ok = 0;
     if (ok && fprintf(source,
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
@@ -684,7 +725,7 @@ static int output_script(ScContext *ctx) {
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local) &&
+    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local) &&
         fprintf(source, "        VM_RESERVE %d\n", ctx->has_camera_local ? 3 : 1) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
@@ -745,6 +786,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_random_local = 0;
     ctx->has_camera_local = 0;
     ctx->has_camera_dependency = 0;
+    ctx->has_array_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
     ctx->has_text_dependency = 0;
