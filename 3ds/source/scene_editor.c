@@ -40,11 +40,11 @@ static void draw_scene_editor(PrintConsole *top, PrintConsole *bottom,
     consoleClear();
     printf("\x1b[1;1HGB STUDIO - SCENE EDITOR");
     printf("\x1b[3;1HScene %lu / %lu", (unsigned long)(index+1), (unsigned long)total);
-    printf("\x1b[5;1HName: %s", view->name);
+    printf("\x1b[5;1HName: %.44s", view->name);
     printf("\x1b[7;1HType: %s", view->type);
     printf("\x1b[9;1HMap size: %d x %d tiles", view->width, view->height);
-    printf("\x1b[12;1HScene resource: %s", view->resource->path);
-    printf("\x1b[15;1HGB Studio scene data is retained in its original JSON schema.");
+    printf("\x1b[12;1HScene resource: %.33s", view->resource->path);
+    printf("\x1b[15;1HScene data remains in GB Studio JSON format.");
     consoleSelect(bottom);
     consoleClear();
     printf("\x1b[1;1HSCENE PROPERTIES");
@@ -77,6 +77,7 @@ void run_scene_editor(const char *project_path, PrintConsole *top,
     view.resource=scenes[selected];
     load_scene(&view);
     const char *message="Select a property, edit it, then save.";
+    draw_scene_editor(top,bottom,&view,selected,total,field,message);
     while (aptMainLoop()) {
         hidScanInput();
         u32 down=hidKeysDown();
@@ -124,7 +125,7 @@ void run_scene_editor(const char *project_path, PrintConsole *top,
         if (down & KEY_Y) {
             message=save_scene_field(&view,field)?"Selected scene property saved.":"Could not save scene property.";
         }
-        draw_scene_editor(top,bottom,&view,selected,total,field,message);
+        if (down) draw_scene_editor(top,bottom,&view,selected,total,field,message);
         gspWaitForVBlank();
     }
 }
