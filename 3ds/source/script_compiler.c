@@ -2192,12 +2192,15 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
     char position[16] = "bottom", close_when[16] = "key", close_button[16] = "a";
     int min_height = 4, max_height = 7, text_x = 1, text_y = 1, text_height = 5;
     int show_frame = 1, clear_previous = 1, close_delay = 0;
+    int speed_in = -1, speed_out = -1;
     if (!args_pointer(text_pointer, sizeof(text_pointer), event, "text") ||
         !read_argument_integer_default(event, "minHeight", 4, &min_height) ||
         !read_argument_integer_default(event, "maxHeight", 7, &max_height) ||
         !read_argument_integer_default(event, "textX", 1, &text_x) ||
         !read_argument_integer_default(event, "textY", 1, &text_y) ||
         !read_argument_integer_default(event, "textHeight", 5, &text_height) ||
+        !read_argument_integer_default(event, "speedIn", -1, &speed_in) ||
+        !read_argument_integer_default(event, "speedOut", -1, &speed_out) ||
         !read_argument_integer_default(event, "closeDelayFrames", 30, &close_delay) ||
         !read_argument_boolean_default(event, "showFrame", 1, &show_frame) ||
         !read_argument_boolean_default(event, "clearPrevious", 1, &clear_previous)) {
@@ -2211,6 +2214,7 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
         max_height > 18 || text_height < 1 || text_height > 18 ||
         text_x < -20 || text_x > 20 || text_y < -18 || text_y > 18 ||
         close_delay < 0 || close_delay > 3600 ||
+        speed_in < -3 || speed_in > 7 || speed_out < -3 || speed_out > 7 ||
         (strcmp(position, "top") != 0 && strcmp(position, "bottom") != 0) ||
         (strcmp(close_when, "key") != 0 && strcmp(close_when, "text") != 0 &&
          strcmp(close_when, "notModal") != 0) ||
@@ -2260,21 +2264,42 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
     }
 
     unsigned content_lines = max_lines < (unsigned)text_height ? max_lines : (unsigned)text_height;
-    unsigned raw_height = content_lines + (unsigned)(text_y > 0 ? text_y : 0) +
-                          (show_frame ? 1u : 0u);
-    if (raw_height < (unsigned)min_height) raw_height = (unsigned)min_height;
-    if (raw_height > (unsigned)max_height) raw_height = (unsigned)max_height;
+    int height_value = (int)content_lines + text_y + (show_frame ? 1 : 0);
+    if (height_value < min_height) height_value = min_height;
+    if (height_value > max_height) height_value = max_height;
+    unsigned raw_height = (unsigned)height_value;
     int box_y = strcmp(position, "top") == 0 ? 0 : 18 - (int)raw_height;
-    int x = text_x < 0 ? 0 : text_x;
+    int x = text_x;
     int width = (show_frame ? 19 : 20) - text_x;
-    if (width < 1) width = 1;
-    if (width > 20) width = 20;
     int modal = strcmp(close_when, "notModal") != 0;
     int wait_mask = 0x0001 | 0x0002;
     if (strcmp(close_when, "key") == 0) {
         if (strcmp(close_button, "a") == 0) wait_mask |= 0x0004;
         else if (strcmp(close_button, "b") == 0) wait_mask |= 0x0008;
         else wait_mask |= 0x000C;
+    }
+
+    char text_prefix[64] = "";
+    if (text_x != 1 || text_y != 1) {
+        int prefix_length = snprintf(text_prefix, sizeof(text_prefix),
+            "\\003\\%03o\\%03o", (unsigned)(text_x + 1) & 31u,
+            (unsigned)(text_y + 1) & 31u);
+        if (prefix_length < 0 || (size_t)prefix_length >= sizeof(text_prefix)) {
+            free(pages);
+            snprintf(ctx->error, sizeof(ctx->error), "Dialogue cursor position encoding failed");
+            return 0;
+        }
+    }
+    if (strcmp(position, "top") == 0) {
+        ctx->has_overlay_dependency = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_PUSH_CONST 0\\n"
+            "        VM_GET_UINT8 .ARG0, _overlay_cut_scanline\\n"
+            "        VM_SET_CONST_UINT8 _overlay_cut_scanline, %u\\n",
+            raw_height * 8u - 1u)) {
+            free(pages);
+            return 0;
+        }
     }
 
     int ok = 1;
@@ -2284,15 +2309,26 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
             ok = buffer_append(&ctx->body,
                 "        VM_OVERLAY_CLEAR 0, 0, 20, %u, .UI_COLOR_WHITE, %s\n",
                 raw_height, show_frame ? ".UI_DRAW_FRAME" : "0");
-        if (ok && i == 0)
+        if (ok && i == 0) {
             ok = buffer_append(&ctx->body,
-                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\n"
-                "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_IN_SPEED\n"
-                "        VM_OVERLAY_SET_SCROLL %d, %d, %d, %d, .UI_COLOR_WHITE\n",
-                box_y, x, text_y < 0 ? 0 : text_y, width, text_height);
+                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\\n");
+            if (ok && speed_in == -3)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_SPEED_INSTANT\\n", box_y);
+            else if (ok && speed_in == -1)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_IN_SPEED\\n", box_y);
+            else if (ok)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_MOVE_TO 0, %d, %d\\n", box_y, speed_in);
+            if (ok)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_SET_SCROLL %d, %d, %d, %d, .UI_COLOR_WHITE\\n",
+                    x, text_y, width, text_height);
+        }
         if (ok)
-            ok = buffer_append(&ctx->body, "        VM_SWITCH_TEXT_LAYER .TEXT_LAYER_WIN\n") &&
-                 append_asm_text(ctx, page);
+            ok = buffer_append(&ctx->body, "        VM_SWITCH_TEXT_LAYER .TEXT_LAYER_WIN\\n") &&
+                 append_asm_text_payload(ctx, page, text_prefix);
         if (ok && modal)
             ok = buffer_append(&ctx->body,
                 "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT%s)/\n",
@@ -2313,12 +2349,26 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
                     close_delay);
             }
         }
-        if (ok && i + 1u == text_count && modal)
-            ok = buffer_append(&ctx->body,
-                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_OUT_SPEED\n"
-                "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT)/\n");
+        if (ok && i + 1u == text_count && modal) {
+            if (speed_out == -3)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\\n");
+            else if (speed_out == -1)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_OUT_SPEED\\n");
+            else
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_MOVE_TO 0, 18, %d\\n", speed_out);
+            if (ok)
+                ok = buffer_append(&ctx->body,
+                    "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT)/\\n");
+            if (ok && strcmp(position, "top") == 0)
+                ok = buffer_append(&ctx->body,
+                    "        VM_IDLE\\n"
+                    "        VM_SET_CONST_UINT8 _overlay_cut_scanline, .ARG0\\n"
+                    "        VM_POP 1\\n");
+        }
     }
-    (void)wait_mask;
     free(pages);
     return ok;
 }
