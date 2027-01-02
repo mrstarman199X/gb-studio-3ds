@@ -2042,24 +2042,27 @@ static int read_argument_boolean_default(const GbsScriptEvent *event,
     return 0;
 }
 
-static int append_asm_text(ScContext *ctx, const char *text) {
-    if (!buffer_append(&ctx->body, "        VM_LOAD_TEXT 0\n            .asciz \""))
-        return 0;
+static int append_asm_text_payload(ScContext *ctx, const char *text,
+                                   const char *prefix) {
+    if (!buffer_append(&ctx->body, "        VM_LOAD_TEXT 0\n            .asciz \"%s",
+                       prefix ? prefix : "")) return 0;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         unsigned char ch = *p;
         if (ch == '\n' || ch == '\r') {
             if (ch == '\r' && p[1] == '\n') p++;
             if (!buffer_append(&ctx->body, "\\012")) return 0;
-        } else if (ch == '"' || ch < 32 || ch > 126) {
+        } else if (ch == '\\' || ch == '"' || ch < 32 || ch > 126) {
             if (!buffer_append(&ctx->body, "\\%03o", (unsigned)ch)) return 0;
-        } else if (ch == '\\') {
-            if (!buffer_append(&ctx->body, "\\\\\\")) return 0;
         } else {
             char one[2] = {(char)ch, '\0'};
             if (!buffer_append(&ctx->body, "%s", one)) return 0;
         }
     }
     return buffer_append(&ctx->body, "\"\n        VM_DISPLAY_TEXT\n");
+}
+
+static int append_asm_text(ScContext *ctx, const char *text) {
+    return append_asm_text_payload(ctx, text, "");
 }
 
 static unsigned count_dialogue_lines(const char *text) {
@@ -2136,6 +2139,47 @@ static int compile_text_animation_speed(ScContext *ctx,
     if (speed_in == -3) {
         if (!buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _text_in_speed, .OVERLAY_SPEED_INSTANT\n")) return 0;
     } else if (!buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _text_in_speed, %d\n", speed_in)) return 0;
+    return 1;
+}
+
+
+static int compile_text_draw(ScContext *ctx, const GbsScriptEvent *event) {
+    char text[1024] = "", location[16] = "background";
+    char pointer[GBS_SCRIPT_MAX_PATH], prefix[64];
+    double x_value = 1.0, y_value = 1.0;
+    if (!read_argument_string(event, "text", text, sizeof(text)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "x") ||
+        !read_script_number(event->document, pointer, 1.0, &x_value) ||
+        !args_pointer(pointer, sizeof(pointer), event, "y") ||
+        !read_script_number(event->document, pointer, 1.0, &y_value)) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Text draw currently requires literal text and numeric coordinates");
+        return 0;
+    }
+    (void)read_argument_string(event, "location", location, sizeof(location));
+    if ((strcmp(location, "background") != 0 && strcmp(location, "overlay") != 0) ||
+        floor(x_value) != x_value || floor(y_value) != y_value ||
+        x_value < -32768 || x_value > 65535 ||
+        y_value < -32768 || y_value > 65535) {
+        snprintf(ctx->error, sizeof(ctx->error), "Text draw coordinates or layer are invalid");
+        return 0;
+    }
+    unsigned x = ((unsigned)((long)x_value + 1L)) & 31u;
+    unsigned y = ((unsigned)((long)y_value + 1L)) & 31u;
+    int n = snprintf(prefix, sizeof(prefix), "\\003\\%03o\\%03o\\001\\001", x, y);
+    if (n < 0 || (size_t)n >= sizeof(prefix)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Text draw position encoding failed");
+        return 0;
+    }
+    if (!buffer_append(&ctx->body, "        VM_SWITCH_TEXT_LAYER %s\n",
+                       strcmp(location, "background") == 0
+                           ? ".TEXT_LAYER_BKG" : ".TEXT_LAYER_WIN") ||
+        !append_asm_text_payload(ctx, text, prefix) ||
+        !buffer_append(&ctx->body,
+                       "        VM_OVERLAY_WAIT .UI_NONMODAL, .UI_WAIT_TEXT\n")) return 0;
+    if (strcmp(location, "background") == 0)
+        return buffer_append(&ctx->body,
+                             "        VM_SWITCH_TEXT_LAYER .TEXT_LAYER_WIN\n");
     return 1;
 }
 
@@ -2334,6 +2378,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_if_expression(ctx, event);
     if (strcmp(event->command, "EVENT_TEXT") == 0)
         return compile_text_dialogue(ctx, event);
+    if (strcmp(event->command, "EVENT_TEXT_DRAW") == 0)
+        return compile_text_draw(ctx, event);
     if (strcmp(event->command, "EVENT_OVERLAY_SHOW") == 0 ||
         strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0 ||
         strcmp(event->command, "EVENT_OVERLAY_MOVE_TO") == 0)
