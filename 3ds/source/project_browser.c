@@ -512,8 +512,7 @@ void run_project_browser_mode(PrintConsole *top_console,
             }
         }
 
-        if (!inspecting) {
-            consoleSelect(top_console);
+        /* Repaint only after input. Clearing both consoles on every idle frame\n           causes visible text flicker and transient overdraw on original 3DS. */\n        if (!inspecting && down) {\n            consoleSelect(top_console);
             consoleClear();
             printf("\x1b[1;1HGB STUDIO - PROJECT BROWSER");
             printf("\x1b[3;1HLocation: SD card");
