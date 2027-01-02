@@ -35,6 +35,25 @@ static int save_text(EntityView *e,const char *key,const char *value) {
 static int save_number(EntityView *e,const char *key,int value) {
     return gbs_json_write_integer(e->resource->path,key,value);
 }
+static void draw_entity_editor(const EntityView *e, const char *type,
+                                 int actor, size_t selected, size_t total,
+                                 int field, int field_count,
+                                 const char *message, PrintConsole *top,
+                                 PrintConsole *bottom) {
+    consoleSelect(top); consoleClear();
+    printf("GB STUDIO - %s EDITOR\n\n",actor?"ACTOR":"TRIGGER");
+    printf("Resource %lu / %lu\n", (unsigned long)(selected+1),(unsigned long)total);
+    printf("Name: %.40s\nX: %d  Y: %d\n",e->name,e->x,e->y);
+    if(actor) printf("Direction: %s\nSprite ID: %.32s\n",e->direction,e->sprite_id);
+    else printf("Size: %d x %d tiles\n",e->width,e->height);
+    printf("\n%.47s\n",e->resource->path);
+    consoleSelect(bottom); consoleClear();
+    printf("%s properties\n\n",actor?"ACTOR":"TRIGGER");
+    for(int i=0;i<field_count;i++)
+        printf("%s %s\n",i==field?">":" ",actor?actor_fields[i]:trigger_fields[i]);
+    printf("\n%.45s\n",message);
+    printf("\nUP/DOWN: choose   L/R: property\nA: edit/increase   X: decrease\nB: exit");
+}
 void run_entity_editor(const char *project_path,const char *type,
                        PrintConsole *top,PrintConsole *bottom) {
     GbsProject project;
@@ -55,6 +74,8 @@ void run_entity_editor(const char *project_path,const char *type,
     const char *message="Edits are written directly to the original .gbsres file.";
     int actor=strcmp(type,"actor")==0;
     int field_count=actor?5:5;
+    draw_entity_editor(&e,type,actor,selected,total,field,field_count,
+                       message,top,bottom);
     while(aptMainLoop()) {
         hidScanInput();
         u32 down=hidKeysDown();
@@ -109,19 +130,10 @@ void run_entity_editor(const char *project_path,const char *type,
             if(value&&*value>0)(*value)--;
             if(key) message=save_number(&e,key,*value)?"Entity property saved.":"Could not save entity property.";
         }
-        consoleSelect(top); consoleClear();
-        printf("GB STUDIO - %s EDITOR\n\n",actor?"ACTOR":"TRIGGER");
-        printf("Resource %lu / %lu\n", (unsigned long)(selected+1),(unsigned long)total);
-        printf("Name: %s\nX: %d  Y: %d\n",e.name,e.x,e.y);
-        if(actor) printf("Direction: %s\nSprite ID: %.32s\n",e.direction,e.sprite_id);
-        else printf("Size: %d x %d tiles\n",e.width,e.height);
-        printf("\n%s\n",e.resource->path);
-        consoleSelect(bottom); consoleClear();
-        printf("%s properties\n\n",actor?"ACTOR":"TRIGGER");
-        for(int i=0;i<field_count;i++)
-            printf("%s %s\n",i==field?">":" ",actor?actor_fields[i]:trigger_fields[i]);
-        printf("\n%s\n",message);
-        printf("\nUP/DOWN: choose   L/R: property\nA: edit/increase   X: decrease\nB: exit");
+        if (down) {
+            draw_entity_editor(&e,type,actor,selected,total,field,field_count,
+                               message,top,bottom);
+        }
         gspWaitForVBlank();
     }
 }
