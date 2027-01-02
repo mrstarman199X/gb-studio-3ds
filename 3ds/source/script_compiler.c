@@ -2006,6 +2006,202 @@ static int compile_event_loop(ScContext *ctx,
     return buffer_append(&ctx->body, "%s$:\n", frame->true_label);
 }
 
+
+static int read_argument_integer_default(const GbsScriptEvent *event,
+                                         const char *key, int fallback,
+                                         int *value) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    *value = fallback;
+    if (!args_pointer(pointer, sizeof(pointer), event, key)) return 0;
+    if (gbs_json_document_value_type(event->document, pointer) == GBS_JSON_INVALID)
+        return 1;
+    return gbs_json_document_read_integer(event->document, pointer, value);
+}
+
+static int read_argument_boolean_default(const GbsScriptEvent *event,
+                                         const char *key, int fallback,
+                                         int *value) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    *value = fallback;
+    if (!args_pointer(pointer, sizeof(pointer), event, key)) return 0;
+    GbsJsonValueType type = gbs_json_document_value_type(event->document, pointer);
+    if (type == GBS_JSON_INVALID) return 1;
+    if (type == GBS_JSON_BOOLEAN)
+        return gbs_json_document_read_boolean(event->document, pointer, value);
+    if (type == GBS_JSON_STRING) {
+        char text[16] = "";
+        if (!gbs_json_document_read_string(event->document, pointer, text, sizeof(text)))
+            return 0;
+        *value = strcmp(text, "true") == 0 || strcmp(text, "1") == 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int append_asm_text(ScContext *ctx, const char *text) {
+    if (!buffer_append(&ctx->body, "        VM_LOAD_TEXT 0\n            .asciz \""))
+        return 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        unsigned char ch = *p;
+        if (ch == '\n' || ch == '\r') {
+            if (ch == '\r' && p[1] == '\n') p++;
+            if (!buffer_append(&ctx->body, "\\012")) return 0;
+        } else if (ch == '"' || ch < 32 || ch > 126) {
+            if (!buffer_append(&ctx->body, "\\%03o", (unsigned)ch)) return 0;
+        } else if (ch == '\\') {
+            if (!buffer_append(&ctx->body, "\\\\\\")) return 0;
+        } else {
+            char one[2] = {(char)ch, '\0'};
+            if (!buffer_append(&ctx->body, "%s", one)) return 0;
+        }
+    }
+    return buffer_append(&ctx->body, "\"\n        VM_DISPLAY_TEXT\n");
+}
+
+static unsigned count_dialogue_lines(const char *text) {
+    unsigned lines = 1;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == '\n') lines++;
+    }
+    return lines;
+}
+
+static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
+    char text_pointer[GBS_SCRIPT_MAX_PATH];
+    char position[16] = "bottom", close_when[16] = "key", close_button[16] = "a";
+    int min_height = 4, max_height = 7, text_x = 1, text_y = 1, text_height = 5;
+    int show_frame = 1, clear_previous = 1, close_delay = 0;
+    if (!args_pointer(text_pointer, sizeof(text_pointer), event, "text") ||
+        !read_argument_integer_default(event, "minHeight", 4, &min_height) ||
+        !read_argument_integer_default(event, "maxHeight", 7, &max_height) ||
+        !read_argument_integer_default(event, "textX", 1, &text_x) ||
+        !read_argument_integer_default(event, "textY", 1, &text_y) ||
+        !read_argument_integer_default(event, "textHeight", 5, &text_height) ||
+        !read_argument_integer_default(event, "closeDelayFrames", 30, &close_delay) ||
+        !read_argument_boolean_default(event, "showFrame", 1, &show_frame) ||
+        !read_argument_boolean_default(event, "clearPrevious", 1, &clear_previous)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Dialogue settings contain invalid values");
+        return 0;
+    }
+    (void)read_argument_string(event, "position", position, sizeof(position));
+    (void)read_argument_string(event, "closeWhen", close_when, sizeof(close_when));
+    (void)read_argument_string(event, "closeButton", close_button, sizeof(close_button));
+    if (min_height < 1 || min_height > 18 || max_height < min_height ||
+        max_height > 18 || text_height < 1 || text_height > 18 ||
+        text_x < -20 || text_x > 20 || text_y < -18 || text_y > 18 ||
+        close_delay < 0 || close_delay > 3600 ||
+        (strcmp(position, "top") != 0 && strcmp(position, "bottom") != 0) ||
+        (strcmp(close_when, "key") != 0 && strcmp(close_when, "text") != 0 &&
+         strcmp(close_when, "notModal") != 0) ||
+        (strcmp(close_button, "a") != 0 && strcmp(close_button, "b") != 0 &&
+         strcmp(close_button, "any") != 0)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Dialogue layout or close behavior is outside GB Studio's supported range");
+        return 0;
+    }
+
+    size_t text_count = 1;
+    GbsJsonValueType text_type =
+        gbs_json_document_value_type(event->document, text_pointer);
+    if (text_type == GBS_JSON_ARRAY) {
+        if (!gbs_json_document_array_length(event->document, text_pointer, &text_count) ||
+            text_count == 0 || text_count > 64u) {
+            snprintf(ctx->error, sizeof(ctx->error), "Dialogue text sequence is empty or exceeds 64 pages");
+            return 0;
+        }
+    } else if (text_type != GBS_JSON_STRING) {
+        snprintf(ctx->error, sizeof(ctx->error), "Dialogue text must be a string or array of strings");
+        return 0;
+    }
+
+    char *pages = (char *)calloc(text_count, 1024u);
+    if (!pages) {
+        snprintf(ctx->error, sizeof(ctx->error), "Not enough memory to stage dialogue text");
+        return 0;
+    }
+    unsigned max_lines = 1;
+    int valid = 1;
+    for (size_t i = 0; i < text_count; i++) {
+        char *page = pages + i * 1024u;
+        if (text_type == GBS_JSON_ARRAY)
+            valid = gbs_json_document_array_read_string(event->document, text_pointer,
+                                                         i, page, 1024u);
+        else
+            valid = gbs_json_document_read_string(event->document, text_pointer,
+                                                   page, 1024u);
+        if (!valid) break;
+        unsigned lines = count_dialogue_lines(page);
+        if (lines > max_lines) max_lines = lines;
+    }
+    if (!valid) {
+        free(pages);
+        snprintf(ctx->error, sizeof(ctx->error), "Dialogue text contains an invalid or oversized page");
+        return 0;
+    }
+
+    unsigned content_lines = max_lines < (unsigned)text_height ? max_lines : (unsigned)text_height;
+    unsigned raw_height = content_lines + (unsigned)(text_y > 0 ? text_y : 0) +
+                          (show_frame ? 1u : 0u);
+    if (raw_height < (unsigned)min_height) raw_height = (unsigned)min_height;
+    if (raw_height > (unsigned)max_height) raw_height = (unsigned)max_height;
+    int box_y = strcmp(position, "top") == 0 ? 0 : 18 - (int)raw_height;
+    int x = text_x < 0 ? 0 : text_x;
+    int width = (show_frame ? 19 : 20) - text_x;
+    if (width < 1) width = 1;
+    if (width > 20) width = 20;
+    int modal = strcmp(close_when, "notModal") != 0;
+    int wait_mask = 0x0001 | 0x0002;
+    if (strcmp(close_when, "key") == 0) {
+        if (strcmp(close_button, "a") == 0) wait_mask |= 0x0004;
+        else if (strcmp(close_button, "b") == 0) wait_mask |= 0x0008;
+        else wait_mask |= 0x000C;
+    }
+
+    int ok = 1;
+    for (size_t i = 0; ok && i < text_count; i++) {
+        const char *page = pages + i * 1024u;
+        if (clear_previous)
+            ok = buffer_append(&ctx->body,
+                "        VM_OVERLAY_CLEAR 0, 0, 20, %u, .UI_COLOR_WHITE, %s\n",
+                raw_height, show_frame ? ".UI_DRAW_FRAME" : "0");
+        if (ok && i == 0)
+            ok = buffer_append(&ctx->body,
+                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\n"
+                "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_IN_SPEED\n"
+                "        VM_OVERLAY_SET_SCROLL %d, %d, %d, %d, .UI_COLOR_WHITE\n",
+                box_y, x, text_y < 0 ? 0 : text_y, width, text_height);
+        if (ok)
+            ok = buffer_append(&ctx->body, "        VM_SWITCH_TEXT_LAYER .TEXT_LAYER_WIN\n") &&
+                 append_asm_text(ctx, page);
+        if (ok && modal)
+            ok = buffer_append(&ctx->body,
+                "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT%s)/\n",
+                strcmp(close_when, "key") == 0 ?
+                    (strcmp(close_button, "a") == 0 ? " | .UI_WAIT_BTN_A" :
+                     strcmp(close_button, "b") == 0 ? " | .UI_WAIT_BTN_B" :
+                     " | .UI_WAIT_BTN_ANY") : "");
+        if (ok && strcmp(close_when, "text") == 0 && close_delay > 0) {
+            if (close_delay < 5) {
+                for (int frame = 0; ok && frame < close_delay; frame++)
+                    ok = buffer_append(&ctx->body, "        VM_IDLE\n");
+            } else {
+                ctx->has_wait_local = 1;
+                ctx->has_wait_call = 1;
+                ok = buffer_append(&ctx->body,
+                    "        VM_SET_CONST .LOCAL_TMP0_WAIT_ARGS, %d\n"
+                    "        VM_INVOKE b_wait_frames, _wait_frames, 0, .LOCAL_TMP0_WAIT_ARGS\n",
+                    close_delay);
+            }
+        }
+        if (ok && i + 1u == text_count && modal)
+            ok = buffer_append(&ctx->body,
+                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_OUT_SPEED\n"
+                "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT)/\n");
+    }
+    (void)wait_mask;
+    free(pages);
+    return ok;
+}
+
 static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
                                int invert) {
     char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
@@ -2063,6 +2259,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_if_input(ctx, event);
     if (strcmp(event->command, "EVENT_IF_EXPRESSION") == 0)
         return compile_if_expression(ctx, event);
+    if (strcmp(event->command, "EVENT_TEXT") == 0)
+        return compile_text_dialogue(ctx, event);
 
     if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
         char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
