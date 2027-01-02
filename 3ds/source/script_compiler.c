@@ -51,6 +51,7 @@ typedef struct {
     char true_label[SC_TEXT_CAP];
     char false_label[SC_TEXT_CAP];
     char end_label[SC_TEXT_CAP];
+    int is_loop;
     int true_branch_started;
     int false_branch_started;
 } ScConditionalFrame;
@@ -1634,6 +1635,13 @@ static int compile_variables_reset(ScContext *ctx) {
 static int close_conditional_frame(ScContext *ctx) {
     if (!ctx->conditional_depth) return 1;
     ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_loop) {
+        if (!buffer_append(&ctx->body,
+            "        VM_IDLE\\n"
+            "        VM_JUMP %s$\\n", frame->true_label)) return 0;
+        ctx->conditional_depth--;
+        return 1;
+    }
     if (frame->true_branch_started) {
         if (!frame->false_branch_started) {
             if (!buffer_append(&ctx->body, "%s$:\n", frame->false_label)) return 0;
@@ -1659,7 +1667,7 @@ static int prepare_conditional_child(ScContext *ctx,
     }
     if (!ctx->conditional_depth) return 1;
     ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
-    if (event->depth != frame->parent_depth + 1u) return 1;
+    if (frame->is_loop || event->depth != frame->parent_depth + 1u) return 1;
     if (strcmp(event->branch, "true") == 0 && !frame->true_branch_started) {
         if (!buffer_append(&ctx->body,
             "        VM_JUMP %s$\n"
@@ -1674,6 +1682,24 @@ static int prepare_conditional_child(ScContext *ctx,
         frame->false_branch_started = 1;
     }
     return 1;
+}
+
+static int compile_event_loop(ScContext *ctx,
+                                  const GbsScriptEvent *event) {
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_loop = 1;
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label),
+                 "LOOP_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "%s$:\\n", frame->true_label);
 }
 
 static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
@@ -1717,6 +1743,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
 
+    if (strcmp(event->command, "EVENT_LOOP") == 0)
+        return compile_event_loop(ctx, event);
     if (strcmp(event->command, "EVENT_IF_TRUE") == 0)
         return compile_if_variable(ctx, event, 0);
     if (strcmp(event->command, "EVENT_IF_FALSE") == 0)
