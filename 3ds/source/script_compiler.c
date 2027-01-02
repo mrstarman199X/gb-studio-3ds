@@ -735,13 +735,12 @@ static int output_script(ScContext *ctx) {
         ".globl ___bank_%s\n\n"
         "_%s::\n",
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
-    if (ok && ctx->current_loop &&
-        fprintf(source, "UPDATE_LOOP_%s$:\n", ctx->current_symbol) < 0) ok = 0;
-
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
     if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
         fprintf(source, "        VM_RESERVE %d\n",
                 ctx->has_actor_local ? 4 : (ctx->has_camera_local ? 3 : 1)) < 0) ok = 0;
+    if (ok && ctx->current_loop &&
+        fprintf(source, "UPDATE_LOOP_%s$:\n", ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
     if (ok && ctx->current_loop &&
