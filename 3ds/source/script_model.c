@@ -325,7 +325,9 @@ static int project_script_walk_internal(const GbsProject *project,
     };
     static const char *const actor_start_keys[] = { "startScript" };
     static const char *const actor_other_keys[] = {
-        "script", "updateScript", "hit1Script", "hit2Script", "hit3Script"
+        /* Compile the actor update routine first, then keep collision-group
+           scripts adjacent so they can share the interaction dispatcher. */
+        "updateScript", "script", "hit1Script", "hit2Script", "hit3Script"
     };
     static const char *const actor_keys[] = {
         "script", "startScript", "updateScript",
