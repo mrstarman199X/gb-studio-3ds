@@ -60,11 +60,15 @@ typedef struct {
 typedef struct {
     char build_root[SC_PATH_CAP];
     char current_key[SC_PATH_CAP];
+    char current_segment_key[SC_PATH_CAP];
+    char current_parameter_end_label[SC_TEXT_CAP];
     char current_symbol[SC_TEXT_CAP];
     ScBuffer body;
     int current_open;
     int current_lock;
     int current_return_far;
+    int current_loop;
+    int source_parameter_active;
     int has_wait_local;
     int has_random_local;
     int has_camera_local;
@@ -731,13 +735,19 @@ static int output_script(ScContext *ctx) {
         ".globl ___bank_%s\n\n"
         "_%s::\n",
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
+    if (ok && ctx->current_loop &&
+        fprintf(source, "UPDATE_LOOP_%s$:\n", ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
     if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
         fprintf(source, "        VM_RESERVE %d\n",
                 ctx->has_actor_local ? 4 : (ctx->has_camera_local ? 3 : 1)) < 0) ok = 0;
+    if (ok && ctx->current_loop &&
+        fprintf(source, "        VM_IDLE\n        VM_JUMP UPDATE_LOOP_%s$\n", ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
+    if (ok && ctx->current_loop &&
+        fprintf(source, "        VM_IDLE\n        VM_JUMP UPDATE_LOOP_%s$\n", ctx->current_symbol) < 0) ok = 0;
     if (ok && fputs(ctx->current_return_far ? "        VM_RET_FAR\n" : "        VM_STOP\n", source) < 0) ok = 0;
     if (fclose(source) != 0) ok = 0;
     if (!ok) {
@@ -790,6 +800,10 @@ static int output_script(ScContext *ctx) {
     ctx->current_open = 0;
     ctx->current_lock = 0;
     ctx->current_return_far = 0;
+    ctx->current_loop = 0;
+    ctx->source_parameter_active = 0;
+    ctx->current_segment_key[0] = '\0';
+    ctx->current_parameter_end_label[0] = '\0';
     ctx->script_dependency_count = 0;
     ctx->has_wait_local = 0;
     ctx->has_random_local = 0;
