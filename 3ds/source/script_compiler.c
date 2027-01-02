@@ -67,6 +67,7 @@ typedef struct {
     int has_random_local;
     int has_wait_call;
     int has_fade_dependency;
+    int has_text_dependency;
     ScVariable *variables;
     size_t variable_count;
     size_t variable_capacity;
@@ -648,6 +649,8 @@ static int output_script(ScContext *ctx) {
         fputs(".globl b_wait_frames, _wait_frames\n", source) < 0) ok = 0;
     if (ok && ctx->has_fade_dependency &&
         fputs(".globl _fade_frames_per_step\n", source) < 0) ok = 0;
+    if (ok && ctx->has_text_dependency &&
+        fputs(".globl _text_ff_joypad, _text_draw_speed, _text_out_speed, _text_in_speed\n", source) < 0) ok = 0;
     for (size_t i = 0; ok && i < ctx->sound_dependency_count; i++) {
         const char *symbol = ctx->sound_dependencies[i].symbol;
         if (fprintf(source, ".globl ___bank_%s, _%s, ___mute_mask_%s\n",
@@ -724,6 +727,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_random_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
+    ctx->has_text_dependency = 0;
     ctx->sound_dependency_count = 0;
     ctx->current_scene_auto_fade = 0;
     ctx->current_scene_auto_fade_speed = 1;
@@ -2066,6 +2070,75 @@ static unsigned count_dialogue_lines(const char *text) {
     return lines;
 }
 
+
+static int compile_overlay_event(ScContext *ctx, const GbsScriptEvent *event) {
+    int x = 0, y = 0, speed = -3;
+    if (strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0)
+        return buffer_append(&ctx->body, "        VM_OVERLAY_HIDE\n");
+    if (!read_argument_integer_default(event, "x", 0, &x) ||
+        !read_argument_integer_default(event, "y", 0, &y)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Overlay coordinates are invalid");
+        return 0;
+    }
+    if (x < 0 || x > 20 || y < 0 || y > 18) {
+        snprintf(ctx->error, sizeof(ctx->error), "Overlay coordinates must be within the 20 by 18 tile screen");
+        return 0;
+    }
+    if (strcmp(event->command, "EVENT_OVERLAY_SHOW") == 0) {
+        char color[16] = "black";
+        (void)read_argument_string(event, "color", color, sizeof(color));
+        if (strcmp(color, "black") != 0 && strcmp(color, "white") != 0) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported overlay fill color '%s'", color);
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_OVERLAY_SHOW %d, %d, %d, 0\n",
+                             x, y, strcmp(color, "white") == 0 ? 1 : 0);
+    }
+    if (strcmp(event->command, "EVENT_OVERLAY_MOVE_TO") == 0) {
+        if (!read_argument_integer_default(event, "speed", -3, &speed) ||
+            speed < -3 || speed > 7) {
+            snprintf(ctx->error, sizeof(ctx->error), "Overlay movement speed is invalid");
+            return 0;
+        }
+        if (speed == -3) {
+            if (!buffer_append(&ctx->body,
+                "        VM_OVERLAY_MOVE_TO %d, %d, .OVERLAY_SPEED_INSTANT\n", x, y)) return 0;
+        } else {
+            if (!buffer_append(&ctx->body,
+                "        VM_OVERLAY_MOVE_TO %d, %d, %d\n", x, y, speed)) return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_OVERLAY_WAIT .UI_NONMODAL, .UI_WAIT_WINDOW\n");
+    }
+    return 0;
+}
+
+static int compile_text_animation_speed(ScContext *ctx,
+                                        const GbsScriptEvent *event) {
+    int speed_in = 0, speed_out = 0, text_speed = 1, allow_fast_forward = 1;
+    if (!read_argument_integer_default(event, "speedIn", 0, &speed_in) ||
+        !read_argument_integer_default(event, "speedOut", 0, &speed_out) ||
+        !read_argument_integer_default(event, "speed", 1, &text_speed) ||
+        !read_argument_boolean_default(event, "allowFastForward", 1,
+                                        &allow_fast_forward) ||
+        speed_in < -3 || speed_in > 7 || speed_out < -3 || speed_out > 7 ||
+        text_speed < 0 || text_speed > 7) {
+        snprintf(ctx->error, sizeof(ctx->error), "Text animation speed settings are invalid");
+        return 0;
+    }
+    ctx->has_text_dependency = 1;
+    if (!buffer_append(&ctx->body,
+        "        VM_SET_CONST_INT8 _text_ff_joypad, %d\n"
+        "        VM_SET_CONST_INT8 _text_draw_speed, %d\n",
+        allow_fast_forward ? 1 : 0, text_speed)) return 0;
+    if (speed_out == -3) {
+        if (!buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _text_out_speed, .OVERLAY_SPEED_INSTANT\n")) return 0;
+    } else if (!buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _text_out_speed, %d\n", speed_out)) return 0;
+    if (speed_in == -3) {
+        if (!buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _text_in_speed, .OVERLAY_SPEED_INSTANT\n")) return 0;
+    } else if (!buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _text_in_speed, %d\n", speed_in)) return 0;
+    return 1;
+}
+
 static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
     char text_pointer[GBS_SCRIPT_MAX_PATH];
     char position[16] = "bottom", close_when[16] = "key", close_button[16] = "a";
@@ -2261,6 +2334,12 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_if_expression(ctx, event);
     if (strcmp(event->command, "EVENT_TEXT") == 0)
         return compile_text_dialogue(ctx, event);
+    if (strcmp(event->command, "EVENT_OVERLAY_SHOW") == 0 ||
+        strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0 ||
+        strcmp(event->command, "EVENT_OVERLAY_MOVE_TO") == 0)
+        return compile_overlay_event(ctx, event);
+    if (strcmp(event->command, "EVENT_TEXT_SET_ANIMATION_SPEED") == 0)
+        return compile_text_animation_speed(ctx, event);
 
     if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
         char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
