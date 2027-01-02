@@ -1636,16 +1636,16 @@ static int close_conditional_frame(ScContext *ctx) {
     ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
     if (frame->true_branch_started) {
         if (!frame->false_branch_started) {
-            if (!buffer_append(&ctx->body, "%s$:\\n", frame->false_label)) return 0;
+            if (!buffer_append(&ctx->body, "%s$:\n", frame->false_label)) return 0;
         }
-        if (!buffer_append(&ctx->body, "%s$:\\n", frame->end_label)) return 0;
+        if (!buffer_append(&ctx->body, "%s$:\n", frame->end_label)) return 0;
     } else {
         /* With no true branch, false events are emitted first. The condition
            jumps over them to the empty true branch at the end. */
         if (!buffer_append(&ctx->body,
-            "        VM_JUMP %s$\\n"
-            "%s$:\\n"
-            "%s$:\\n", frame->end_label, frame->true_label, frame->end_label)) return 0;
+            "        VM_JUMP %s$\n"
+            "%s$:\n"
+            "%s$:\n", frame->end_label, frame->true_label, frame->end_label)) return 0;
     }
     ctx->conditional_depth--;
     return 1;
@@ -1662,14 +1662,14 @@ static int prepare_conditional_child(ScContext *ctx,
     if (event->depth != frame->parent_depth + 1u) return 1;
     if (strcmp(event->branch, "true") == 0 && !frame->true_branch_started) {
         if (!buffer_append(&ctx->body,
-            "        VM_JUMP %s$\\n"
-            "%s$:\\n", frame->false_label, frame->true_label)) return 0;
+            "        VM_JUMP %s$\n"
+            "%s$:\n", frame->false_label, frame->true_label)) return 0;
         frame->true_branch_started = 1;
     } else if (strcmp(event->branch, "false") == 0 && !frame->false_branch_started) {
         if (frame->true_branch_started) {
             if (!buffer_append(&ctx->body,
-                "        VM_JUMP %s$\\n"
-                "%s$:\\n", frame->end_label, frame->false_label)) return 0;
+                "        VM_JUMP %s$\n"
+                "%s$:\n", frame->end_label, frame->false_label)) return 0;
         }
         frame->false_branch_started = 1;
     }
@@ -1702,7 +1702,7 @@ static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
         snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
         return 0;
     }
-    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, 0, %s$, 0\\n",
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, 0, %s$, 0\n",
                          invert ? ".EQ" : ".NE", variable, frame->true_label);
 }
 
