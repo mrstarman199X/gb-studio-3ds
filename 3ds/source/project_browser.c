@@ -172,7 +172,9 @@ static void inspect_selected_project(PrintConsole *top_console,
     printf("\x1b[12;1HScenes: %lu  Actors: %lu", (unsigned long)scenes, (unsigned long)actors);
     printf("\x1b[13;1HTriggers: %lu  Scripts: %lu", (unsigned long)triggers, (unsigned long)scripts);
     printf("\x1b[14;1HPalettes: %lu  Music: %lu", (unsigned long)palettes, (unsigned long)music);
-    printf("\x1b[15;1HFonts: %lu  Tilesets: %lu", (unsigned long)fonts, (unsigned long)tilesets);\n    printf("\x1b[16;1HInvalid resources: %lu%s", (unsigned long)model.invalid_resource_count, model.truncated ? " (index full)" : "");\n    printf("\x1b[18;1HProject folder:");
+    printf("\x1b[15;1HFonts: %lu  Tilesets: %lu", (unsigned long)fonts, (unsigned long)tilesets);
+    printf("\x1b[16;1HInvalid resources: %lu%s", (unsigned long)model.invalid_resource_count, model.truncated ? " (index full)" : "");
+    printf("\x1b[18;1HProject folder:");
     printf("\x1b[19;1H%s", project_path);
 
     consoleSelect(bottom_console);
@@ -297,7 +299,7 @@ static void create_project_from_template(void) {
     while (name[0] == ' ') memmove(name, name + 1, strlen(name));
     length = strlen(name);
     while (length > 0 && name[length - 1] == ' ') name[--length] = '\0';
-    if (length == 0) {
+    if (length == 0 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
         browser_message = "Enter a valid project name.";
         return;
     }
@@ -346,7 +348,7 @@ static void create_project_from_template(void) {
                                   sizeof(metadata_buffer) - 1, template_file);
     int template_ok = !ferror(template_file);
     if (fclose(template_file) != 0) template_ok = 0;
-    metadata_buffer[metadata_bytes] = '\\0';
+    metadata_buffer[metadata_bytes] = '\0';
     if (metadata_bytes == sizeof(metadata_buffer) - 1) template_ok = 0;
 
     if (!template_ok ||
