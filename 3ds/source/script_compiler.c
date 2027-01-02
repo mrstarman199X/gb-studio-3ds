@@ -3088,6 +3088,303 @@ static int compile_actor_set_sprite(ScContext *ctx,
 }
 
 
+
+static int read_argument_string_array(const GbsScriptEvent *event,
+                                      const char *key,
+                                      const char *const *allowed,
+                                      size_t allowed_count,
+                                      unsigned *mask,
+                                      unsigned *bits,
+                                      char *error, size_t error_capacity) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    size_t count = 0;
+    *mask = 0;
+    *bits = 0;
+    if (!args_pointer(pointer, sizeof(pointer), event, key) ||
+        !gbs_json_document_array_length(event->document, pointer, &count) ||
+        count > 16u) {
+        snprintf(error, error_capacity, "Event array argument '%s' is malformed", key);
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        char value[32] = "";
+        if (!gbs_json_document_array_read_string(event->document, pointer, i,
+                                                  value, sizeof(value))) {
+            snprintf(error, error_capacity, "Event array argument '%s' contains a non-string value", key);
+            return 0;
+        }
+        size_t j = 0;
+        while (j < allowed_count && strcmp(value, allowed[j]) != 0) j++;
+        if (j == allowed_count) {
+            snprintf(error, error_capacity, "Event array argument '%s' contains unsupported value '%s'", key, value);
+            return 0;
+        }
+        *mask |= bits[j];
+    }
+    return 1;
+}
+
+static int compile_actor_get_position(ScContext *ctx,
+                                      const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char x_id[GBS_MODEL_TEXT_CAP] = "", y_id[GBS_MODEL_TEXT_CAP] = "";
+    char x_var[SC_TEXT_CAP] = "", y_var[SC_TEXT_CAP] = "";
+    char units[16] = "tiles";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_string(event, "vectorX", x_id, sizeof(x_id)) ||
+        !read_argument_string(event, "vectorY", y_id, sizeof(y_id)) ||
+        !resolve_variable(ctx, x_id, x_var, sizeof(x_var)) ||
+        !resolve_variable(ctx, y_id, y_var, sizeof(y_var))) {
+        if (!ctx->error[0]) snprintf(ctx->error, sizeof(ctx->error),
+                                     "Actor position output variables are invalid");
+        return 0;
+    }
+    (void)read_argument_string(event, "units", units, sizeof(units));
+    int shift = strcmp(units, "pixels") == 0 ? 5 : 8;
+    if (strcmp(units, "pixels") != 0 && strcmp(units, "tiles") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor position output units must be tiles or pixels");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+        "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n"
+        "        VM_RPN\n"
+        "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
+        "            .R_INT8 %d\n"
+        "            .R_OPERATOR .SHR\n"
+        "            .R_REF_SET %s\n"
+        "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
+        "            .R_INT8 %d\n"
+        "            .R_OPERATOR .SHR\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n",
+        shift, x_var, shift, y_var);
+}
+
+static int compile_actor_get_direction(ScContext *ctx,
+                                       const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_string(event, "direction", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable))) {
+        if (!ctx->error[0]) snprintf(ctx->error, sizeof(ctx->error),
+                                     "Actor direction output variable is invalid");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+                         "        VM_ACTOR_GET_DIR .LOCAL_TMP0_ACTOR, %s\n",
+                         variable);
+}
+
+static int compile_actor_move_cancel(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    int actor_index = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
+    return buffer_append(&ctx->body, "        VM_ACTOR_MOVE_CANCEL .LOCAL_TMP0_ACTOR\n");
+}
+
+static int compile_actor_set_speed(ScContext *ctx,
+                                   const GbsScriptEvent *event, int animation) {
+    int actor_index = 0;
+    double speed = animation ? 15.0 : 1.0;
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !args_pointer(pointer, sizeof(pointer), event, "speed") ||
+        !read_script_number(event->document, pointer, speed, &speed) ||
+        !isfinite(speed) || floor(speed) != speed ||
+        speed < 0 || speed > (animation ? 255 : 255)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor speed must be an integer from 0 to 255");
+        return 0;
+    }
+    if (animation)
+        return buffer_append(&ctx->body,
+            "        VM_ACTOR_SET_ANIM_TICK .LOCAL_TMP0_ACTOR, %.0f\n", speed);
+    return buffer_append(&ctx->body,
+        "        VM_ACTOR_SET_MOVE_SPEED .LOCAL_TMP0_ACTOR, %.0f\n", speed * 32.0);
+}
+
+static int compile_actor_collision_switch(ScContext *ctx,
+                                          const GbsScriptEvent *event,
+                                          int enabled) {
+    int actor_index = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
+    return buffer_append(&ctx->body,
+                         "        VM_ACTOR_SET_COLL_ENABLED .LOCAL_TMP0_ACTOR, %d\n",
+                         enabled ? 1 : 0);
+}
+
+static int compile_actor_set_state(ScContext *ctx,
+                                   const GbsScriptEvent *event) {
+    int actor_index = 0, loop = 1;
+    char state[GBS_MODEL_TEXT_CAP] = "";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_string(event, "spriteStateId", state, sizeof(state)) ||
+        !read_argument_boolean_default(event, "loopAnim", 1, &loop)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor animation state arguments are malformed");
+        return 0;
+    }
+    char ref[SC_TEXT_CAP];
+    size_t used = 0;
+    const char *name = state[0] ? state : "Default";
+    if (snprintf(ref, sizeof(ref), "STATE_") >= (int)sizeof(ref)) return 0;
+    used = strlen(ref);
+    for (size_t i = 0; name[i] && used + 1u < sizeof(ref); i++) {
+        unsigned char ch = (unsigned char)name[i];
+        if (ch == ' ') continue;
+        if (isalnum(ch) || ch == '_') ref[used++] = (char)toupper(ch);
+    }
+    ref[used] = '\0';
+    if (used == strlen("STATE_")) strcat(ref, "S");
+    if (!buffer_append(&ctx->body,
+        "        VM_ACTOR_SET_ANIM_SET .LOCAL_TMP0_ACTOR, %s\n"
+        "        VM_ACTOR_SET_FLAGS .LOCAL_TMP0_ACTOR, %s, .ACTOR_FLAG_ANIM_NOLOOP\n",
+        ref, loop ? "0" : ".ACTOR_FLAG_ANIM_NOLOOP")) return 0;
+    return 1;
+}
+
+static int compile_actor_move(ScContext *ctx, const GbsScriptEvent *event,
+                              int relative) {
+    int actor_index = 0;
+    char pointer[GBS_SCRIPT_MAX_PATH], px[GBS_SCRIPT_MAX_PATH], py[GBS_SCRIPT_MAX_PATH];
+    char units[16] = "tiles", move_type[24] = "horizontal";
+    static const char *const collision_names[] = {"walls", "actors"};
+    static const unsigned collision_masks[] = {1u, 2u};
+    static const char *const lock_names[] = {"x", "y"};
+    static const unsigned lock_masks[] = {1u, 2u};
+    unsigned collision_mask = 0, collision_bits = 0, lock_mask = 0, lock_bits = 0;
+    const char *collision_attr = "0";
+    const char *move_attr = "0";
+    int shift = 8;
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !args_pointer(px, sizeof(px), event, "x") ||
+        !args_pointer(py, sizeof(py), event, "y")) return 0;
+    (void)read_argument_string(event, "units", units, sizeof(units));
+    (void)read_argument_string(event, "moveType", move_type, sizeof(move_type));
+    shift = strcmp(units, "pixels") == 0 ? 5 : 8;
+    if (strcmp(units, "pixels") != 0 && strcmp(units, "tiles") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor movement units must be tiles or pixels");
+        return 0;
+    }
+    if (strcmp(move_type, "horizontal") != 0 &&
+        strcmp(move_type, "vertical") != 0 &&
+        strcmp(move_type, "diagonal") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor movement type is invalid");
+        return 0;
+    }
+    if (!read_argument_string_array(event, "collideWith",
+                                    collision_names, 2,
+                                    &collision_mask, (unsigned *)collision_masks,
+                                    ctx->error, sizeof(ctx->error)) ||
+        !read_argument_string_array(event, "lockDirection",
+                                    lock_names, 2,
+                                    &lock_mask, (unsigned *)lock_masks,
+                                    ctx->error, sizeof(ctx->error))) {
+        /* Older projects store a boolean collision flag rather than an array. */
+        char collision_pointer[GBS_SCRIPT_MAX_PATH];
+        int old_collision = 0;
+        if (args_pointer(collision_pointer, sizeof(collision_pointer), event, "collideWith") &&
+            gbs_json_document_read_boolean(event->document, collision_pointer, &old_collision)) {
+            collision_mask = old_collision ? 4u : 0u;
+            ctx->error[0] = '\0';
+        } else {
+            return 0;
+        }
+    }
+    if (collision_mask & 1u) collision_attr = ".ACTOR_ATTR_CHECK_COLL_WALLS";
+    if (collision_mask & 2u) collision_attr =
+        collision_mask & 1u ? "^/(.ACTOR_ATTR_CHECK_COLL_WALLS | .ACTOR_ATTR_CHECK_COLL_ACTORS)/"
+                            : ".ACTOR_ATTR_CHECK_COLL_ACTORS";
+    if (collision_mask & 4u) collision_attr = ".ACTOR_ATTR_CHECK_COLL";
+    if (strcmp(move_type, "horizontal") == 0) move_attr = ".ACTOR_ATTR_H_FIRST";
+    if (strcmp(move_type, "diagonal") == 0) move_attr = ".ACTOR_ATTR_DIAGONAL";
+    if (relative && strcmp(units, "pixels") == 0)
+        collision_attr = collision_mask ? collision_attr : "0";
+    const char *combined = move_attr;
+    if (strcmp(move_attr, "0") != 0 && strcmp(collision_attr, "0") != 0)
+        combined = NULL;
+    else if (strcmp(move_attr, "0") == 0) combined = collision_attr;
+    else combined = move_attr;
+
+    if (relative) {
+        if (!buffer_append(&ctx->body, "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n")) return 0;
+    }
+    if (!buffer_append(&ctx->body, "        VM_RPN\n")) return 0;
+    if (relative &&
+        !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n")) return 0;
+    if (!emit_script_value_rpn(ctx, event->document, px, 0u) ||
+        !buffer_append(&ctx->body, "            .R_INT8 %d\n            .R_OPERATOR .SHL\n", shift) ||
+        (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) ||
+        !buffer_append(&ctx->body, "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n")) return 0;
+    if (relative &&
+        !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n")) return 0;
+    if (!emit_script_value_rpn(ctx, event->document, py, 0u) ||
+        !buffer_append(&ctx->body, "            .R_INT8 %d\n            .R_OPERATOR .SHL\n", shift) ||
+        (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
+            "            .R_STOP\n")) return 0;
+
+    /* Construct the movement attribute word without relying on C-side bit values. */
+    if (!buffer_append(&ctx->body,
+        "        VM_ACTOR_MOVE_TO_INIT .LOCAL_TMP0_ACTOR, ")) return 0;
+    if (collision_mask & 1u) {
+        if (!buffer_append(&ctx->body, ".ACTOR_ATTR_CHECK_COLL_WALLS")) return 0;
+    }
+    if (collision_mask & 2u) {
+        if (!buffer_append(&ctx->body,
+            collision_mask & 1u ? " | .ACTOR_ATTR_CHECK_COLL_ACTORS" :
+                                  ".ACTOR_ATTR_CHECK_COLL_ACTORS")) return 0;
+    }
+    if (collision_mask & 4u) {
+        if (!buffer_append(&ctx->body, ".ACTOR_ATTR_CHECK_COLL")) return 0;
+    }
+    if (move_attr[0] != '0') {
+        if (!buffer_append(&ctx->body,
+            (collision_mask ? " | " : "") )) return 0;
+        if (!buffer_append(&ctx->body, "%s", move_attr)) return 0;
+    }
+    if (!collision_mask && move_attr[0] == '0' &&
+        !buffer_append(&ctx->body, "0")) return 0;
+    if (relative && strcmp(units, "pixels") == 0) {
+        if (!buffer_append(&ctx->body, " | .ACTOR_ATTR_RELATIVE_SNAP_PX")) return 0;
+    } else if (relative) {
+        if (!buffer_append(&ctx->body, " | .ACTOR_ATTR_RELATIVE_SNAP_TILE")) return 0;
+    }
+    if (!buffer_append(&ctx->body, "\n")) return 0;
+
+    int move_x = 1, move_y = 1;
+    int lock_x = (lock_mask & 1u) != 0;
+    int lock_y = (lock_mask & 2u) != 0;
+    if (move_type == NULL) move_x = move_y = 1;
+    if (move_x && !move_y) return 1;
+    if (!lock_x) {
+        if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_SET_DIR_X .LOCAL_TMP0_ACTOR\n")) return 0;
+    } else if (!buffer_append(&ctx->body, "        VM_ACTOR_SET_ANIM_MOVING .LOCAL_TMP0_ACTOR\n")) return 0;
+    if (strcmp(move_type, "vertical") != 0) {
+        if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_X .LOCAL_TMP0_ACTOR, ")) return 0;
+        if (move_attr[0] != '0' && !buffer_append(&ctx->body, "%s", move_attr)) return 0;
+        if (move_attr[0] == '0' && !buffer_append(&ctx->body, "0")) return 0;
+        if (!buffer_append(&ctx->body, "\n")) return 0;
+    }
+    if (strcmp(move_type, "horizontal") != 0) {
+        if (!lock_y) {
+            if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_SET_DIR_Y .LOCAL_TMP0_ACTOR\n")) return 0;
+        } else if (!buffer_append(&ctx->body, "        VM_ACTOR_SET_ANIM_MOVING .LOCAL_TMP0_ACTOR\n")) return 0;
+        if (strcmp(move_type, "vertical") == 0) {
+            if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_Y .LOCAL_TMP0_ACTOR, ")) return 0;
+        } else {
+            if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_XY .LOCAL_TMP0_ACTOR, ")) return 0;
+        }
+        if (move_attr[0] != '0' && !buffer_append(&ctx->body, "%s", move_attr)) return 0;
+        if (move_attr[0] == '0' && !buffer_append(&ctx->body, "0")) return 0;
+        if (!buffer_append(&ctx->body, "\n")) return 0;
+    }
+    (void)actor_index;
+    (void)pointer;
+    (void)combined;
+    return 1;
+}
+
 static int compile_actor_visibility(ScContext *ctx,
                                     const GbsScriptEvent *event, int hidden) {
     int actor_index = 0;
@@ -3194,6 +3491,26 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_actor_activate(ctx, event, 0);
     if (strcmp(event->command, "EVENT_ACTOR_SET_SPRITE") == 0)
         return compile_actor_set_sprite(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_GET_POSITION") == 0)
+        return compile_actor_get_position(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_GET_DIRECTION") == 0)
+        return compile_actor_get_direction(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_MOVE_CANCEL") == 0)
+        return compile_actor_move_cancel(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_MOVEMENT_SPEED") == 0)
+        return compile_actor_set_speed(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_ANIMATION_SPEED") == 0)
+        return compile_actor_set_speed(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_ACTOR_COLLISIONS_ENABLE") == 0)
+        return compile_actor_collision_switch(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_ACTOR_COLLISIONS_DISABLE") == 0)
+        return compile_actor_collision_switch(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_STATE") == 0)
+        return compile_actor_set_state(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_MOVE_TO") == 0)
+        return compile_actor_move(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_MOVE_RELATIVE") == 0)
+        return compile_actor_move(ctx, event, 1);
     if (strcmp(event->command, "EVENT_ACTOR_HIDE") == 0)
         return compile_actor_visibility(ctx, event, 1);
     if (strcmp(event->command, "EVENT_ACTOR_SHOW") == 0)
