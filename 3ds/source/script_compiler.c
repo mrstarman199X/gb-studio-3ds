@@ -1665,38 +1665,9 @@ static int emit_script_value_rpn(ScContext *ctx,
                 "            .R_INT8 %d\n            .R_OPERATOR .SHR\n", shift)) return 0;
             return 1;
         }
-        if (!ctx->current_event) {
-            snprintf(ctx->error, sizeof(ctx->error), "Actor property requires an active event context");
-            return 0;
-        }
-        int actor_index = 0;
-        if (!resolve_script_actor(ctx, ctx->current_event, target, &actor_index)) return 0;
-        ctx->has_actor_local = 1;
-        if (!buffer_append(&ctx->body,
-            "        VM_SET_CONST .LOCAL_TMP0_ACTOR, %d\n", actor_index)) return 0;
-        if (strcmp(property, "xpos") == 0 || strcmp(property, "ypos") == 0 ||
-            strcmp(property, "pxpos") == 0 || strcmp(property, "pypos") == 0 ||
-            strcmp(property, "spxpos") == 0 || strcmp(property, "spypos") == 0) {
-            int y_axis = property[0] == 'y';
-            int shift = (strcmp(property, "xpos") == 0 || strcmp(property, "ypos") == 0)
-                ? 8 : (strcmp(property, "pxpos") == 0 || strcmp(property, "pypos") == 0)
-                ? 5 : 0;
-            if (!buffer_append(&ctx->body,
-                "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n"
-                "            .R_REF ^/(.LOCAL_TMP0_ACTOR + %d)/\n",
-                y_axis ? 2 : 1)) return 0;
-            if (shift && !buffer_append(&ctx->body,
-                "            .R_INT8 %d\n            .R_OPERATOR .SHR\n", shift)) return 0;
-            return 1;
-        }
-        if (strcmp(property, "direction") == 0)
-            return buffer_append(&ctx->body,
-                "        VM_ACTOR_GET_DIR .LOCAL_TMP0_ACTOR, ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
-                "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n");
-        if (strcmp(property, "frame") == 0)
-            return buffer_append(&ctx->body,
-                "        VM_ACTOR_GET_ANIM_FRAME .LOCAL_TMP0_ACTOR\n"
-                "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n");
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Actor ScriptValue properties require the fetch-operation precompiler; this reference cannot be emitted inline");
+        return 0;
         snprintf(ctx->error, sizeof(ctx->error), "Unsupported actor ScriptValue property '%s'", property);
         return 0;
     }
