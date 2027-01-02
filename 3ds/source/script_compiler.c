@@ -4381,7 +4381,6 @@ int gbs_compile_project_scripts(const char *project_root,
         set_error(error, error_capacity, context.error);
         free(context.variables);
         free(context.constants);
-    free(context.states);
         free(context.states);
         free(project);
         return 0;
@@ -4397,6 +4396,7 @@ int gbs_compile_project_scripts(const char *project_root,
                   "Could not resolve the project's global variable references in desktop order");
         free(context.variables);
         free(context.constants);
+        free(context.states);
         free(project);
         return 0;
     }
@@ -4423,6 +4423,7 @@ int gbs_compile_project_scripts(const char *project_root,
         free(context.emitted_symbols);
         free(context.variables);
         free(context.constants);
+        free(context.states);
         free(project);
         return 0;
     }
@@ -4431,6 +4432,7 @@ int gbs_compile_project_scripts(const char *project_root,
     free(context.emitted_symbols);
     free(context.variables);
     free(context.constants);
+    free(context.states);
     free(project);
     set_error(error, error_capacity, "");
     return 1;
