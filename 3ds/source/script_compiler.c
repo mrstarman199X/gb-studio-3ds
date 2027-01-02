@@ -68,6 +68,7 @@ typedef struct {
     int has_wait_call;
     int has_fade_dependency;
     int has_text_dependency;
+    int has_overlay_dependency;
     ScVariable *variables;
     size_t variable_count;
     size_t variable_capacity;
@@ -651,6 +652,8 @@ static int output_script(ScContext *ctx) {
         fputs(".globl _fade_frames_per_step\n", source) < 0) ok = 0;
     if (ok && ctx->has_text_dependency &&
         fputs(".globl _text_ff_joypad, _text_draw_speed, _text_out_speed, _text_in_speed\n", source) < 0) ok = 0;
+    if (ok && ctx->has_overlay_dependency &&
+        fputs(".globl _overlay_cut_scanline\n", source) < 0) ok = 0;
     for (size_t i = 0; ok && i < ctx->sound_dependency_count; i++) {
         const char *symbol = ctx->sound_dependencies[i].symbol;
         if (fprintf(source, ".globl ___bank_%s, _%s, ___mute_mask_%s\n",
@@ -728,6 +731,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
     ctx->has_text_dependency = 0;
+    ctx->has_overlay_dependency = 0;
     ctx->sound_dependency_count = 0;
     ctx->current_scene_auto_fade = 0;
     ctx->current_scene_auto_fade_speed = 1;
