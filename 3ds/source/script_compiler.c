@@ -780,7 +780,8 @@ static int make_script_symbol(const GbsScriptSource *source,
     char owner_symbol[SC_TEXT_CAP] = "";
     int actor_start = strcmp(source->owner_type, "actor") == 0 &&
                       strcmp(source->script_key, "startScript") == 0;
-    int owner_symbol_ok = actor_start
+    int custom_event = strcmp(source->owner_type, "customEvent") == 0;
+    int owner_symbol_ok = (actor_start || custom_event)
         ? gbs_json_document_read_string(event->document, "/symbol",
                                         owner_symbol, sizeof(owner_symbol))
         : read_owner_string(event, base, "symbol", owner_symbol,
@@ -867,16 +868,6 @@ static int make_script_symbol(const GbsScriptSource *source,
         suffix = "interact";
         *lock_script = 1;
     } else if (strcmp(source->owner_type, "customEvent") == 0) {
-        if (!gbs_json_document_read_string(event->document, "/symbol",
-                                           owner_symbol, sizeof(owner_symbol)) ||
-            !safe_symbol(owner_symbol)) {
-            set_error(error, error_cap, "Custom event has a missing or unsafe GBVM symbol");
-            return 0;
-        }
-        if (strlen(owner_symbol) >= cap) {
-            set_error(error, error_cap, "Custom event symbol is too long");
-            return 0;
-        }
         snprintf(symbol, cap, "%s", owner_symbol);
         *lock_script = 0;
         *skip_script = 0;
@@ -2101,6 +2092,70 @@ static unsigned count_dialogue_lines(const char *text) {
 }
 
 
+
+static int add_script_dependency(ScContext *ctx, const char *symbol) {
+    for (size_t i = 0; i < ctx->script_dependency_count; i++) {
+        if (strcmp(ctx->script_dependencies[i].symbol, symbol) == 0) return 1;
+    }
+    if (ctx->script_dependency_count >=
+        sizeof(ctx->script_dependencies) / sizeof(ctx->script_dependencies[0])) {
+        snprintf(ctx->error, sizeof(ctx->error), "A script references more than 64 custom events");
+        return 0;
+    }
+    snprintf(ctx->script_dependencies[ctx->script_dependency_count++].symbol,
+             sizeof(ctx->script_dependencies[0].symbol), "%s", symbol);
+    return 1;
+}
+
+static int compile_call_custom_event(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "customEventId", id, sizeof(id))) {
+        snprintf(ctx->error, sizeof(ctx->error), "Custom event call is missing its resource ID");
+        return 0;
+    }
+    const GbsResource *resource = NULL;
+    for (size_t i = 0; i < ctx->project->resource_count; i++) {
+        const GbsResource *candidate = &ctx->project->resources[i];
+        if (strcmp(candidate->type, "script") == 0 &&
+            strcmp(candidate->id, id) == 0) {
+            resource = candidate;
+            break;
+        }
+    }
+    if (!resource) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Custom event %s is not present in the project resource index", id);
+        return 0;
+    }
+    GbsJsonDocument document;
+    if (!gbs_json_document_open(&document, resource->path)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not read custom event resource");
+        return 0;
+    }
+    size_t variable_args = 0, actor_args = 0;
+    int ok = gbs_json_document_read_string(&document, "/symbol",
+                                            symbol, sizeof(symbol)) &&
+             gbs_json_document_object_length(&document, "/variables",
+                                               &variable_args) &&
+             gbs_json_document_object_length(&document, "/actors", &actor_args);
+    gbs_json_document_close(&document);
+    if (!ok || !safe_symbol(symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Custom event resource has invalid symbol or argument metadata");
+        return 0;
+    }
+    if (variable_args || actor_args) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Custom event %s has actor or variable parameters; this compiler pass only accepts zero-argument custom events",
+                 resource->name);
+        return 0;
+    }
+    if (!add_script_dependency(ctx, symbol)) return 0;
+    return buffer_append(&ctx->body,
+                         "        VM_CALL_FAR ___bank_%s, _%s\n",
+                         symbol, symbol);
+}
+
 static int compile_overlay_event(ScContext *ctx, const GbsScriptEvent *event) {
     int x = 0, y = 0, speed = -3;
     if (strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0)
@@ -2456,6 +2511,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_overlay_event(ctx, event);
     if (strcmp(event->command, "EVENT_TEXT_SET_ANIMATION_SPEED") == 0)
         return compile_text_animation_speed(ctx, event);
+    if (strcmp(event->command, "EVENT_CALL_CUSTOM_EVENT") == 0)
+        return compile_call_custom_event(ctx, event);
 
     if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
         char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
