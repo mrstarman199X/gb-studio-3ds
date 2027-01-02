@@ -53,6 +53,7 @@ typedef struct {
     int current_open;
     int current_lock;
     int has_wait_local;
+    int has_random_local;
     int has_wait_call;
     int has_fade_dependency;
     ScVariable *variables;
@@ -642,6 +643,8 @@ static int output_script(ScContext *ctx) {
     if (ok && fputs("\n.area _CODE_255\n", source) < 0) ok = 0;
     if (ok && ctx->has_wait_local &&
         fputs(".LOCAL_TMP0_WAIT_ARGS = -1\n", source) < 0) ok = 0;
+    if (ok && ctx->has_random_local &&
+        fputs(".LOCAL_TMP0_RAND = -1\n", source) < 0) ok = 0;
     if (ok && fprintf(source,
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
@@ -649,7 +652,7 @@ static int output_script(ScContext *ctx) {
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && ctx->has_wait_local &&
+    if (ok && (ctx->has_wait_local || ctx->has_random_local) &&
         fputs("        VM_RESERVE 1\n", source) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
@@ -705,6 +708,7 @@ static int output_script(ScContext *ctx) {
     ctx->current_open = 0;
     ctx->current_lock = 0;
     ctx->has_wait_local = 0;
+    ctx->has_random_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
     ctx->sound_dependency_count = 0;
@@ -1430,11 +1434,6 @@ static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
     (void)read_argument_string(event,"operation",operation,sizeof(operation));
     (void)read_argument_string(event,"other",other,sizeof(other));
     if (!strcmp(other, "rnd")) {
-        if (strcmp(operation, "set") != 0) {
-            snprintf(ctx->error, sizeof(ctx->error),
-                     "Random arithmetic requires an additional GBVM temporary local and is not supported yet");
-            return 0;
-        }
         char min_pointer[GBS_SCRIPT_MAX_PATH], max_pointer[GBS_SCRIPT_MAX_PATH];
         double minimum = 0, maximum = 0;
         if (!args_pointer(min_pointer, sizeof(min_pointer), event, "minValue") ||
@@ -1446,12 +1445,45 @@ static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
             maximum < minimum || maximum > 32767 ||
             maximum - minimum + 1 > 32767) {
             snprintf(ctx->error, sizeof(ctx->error),
-                     "Random assignment needs valid integer min/max bounds with a range no larger than 32767");
+                     "Random assignment/operation needs valid integer min/max bounds with a range no larger than 32767");
             return 0;
         }
         unsigned range = (unsigned)(maximum - minimum + 1);
-        return buffer_append(&ctx->body, "        VM_RAND %s, %.0f, %u\n",
-                             destination, minimum, range);
+        if (strcmp(operation, "set") == 0)
+            return buffer_append(&ctx->body, "        VM_RAND %s, %.0f, %u\n",
+                                 destination, minimum, range);
+
+        const char *random_op = NULL;
+        if (!strcmp(operation, "add")) random_op = ".ADD";
+        else if (!strcmp(operation, "sub")) random_op = ".SUB";
+        else if (!strcmp(operation, "mul")) random_op = ".MUL";
+        else if (!strcmp(operation, "div")) random_op = ".DIV";
+        else if (!strcmp(operation, "mod")) random_op = ".MOD";
+        if (!random_op) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Random variable math operation '%s' is not supported", operation);
+            return 0;
+        }
+        int clamp = 0;
+        char clamp_pointer[GBS_SCRIPT_MAX_PATH];
+        if (args_pointer(clamp_pointer, sizeof(clamp_pointer), event, "clamp"))
+            (void)gbs_json_document_read_boolean(event->document, clamp_pointer, &clamp);
+        ctx->has_random_local = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_RAND .LOCAL_TMP0_RAND, %.0f, %u\n", minimum, range))
+            return 0;
+        if (clamp && !buffer_append(&ctx->body,
+            "            .R_INT16 0\n            .R_INT16 255\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            "            .R_REF %s\n"
+            "            .R_REF .LOCAL_TMP0_RAND\n"
+            "            .R_OPERATOR %s\n", destination, random_op)) return 0;
+        if (clamp && !buffer_append(&ctx->body,
+            "            .R_OPERATOR .MIN\n            .R_OPERATOR .MAX\n")) return 0;
+        return buffer_append(&ctx->body,
+            "            .R_REF_SET %s\n"
+            "            .R_STOP\n"
+            "        VM_RPN\n", destination);
     }
     if(!strcmp(operation,"set")){
         if(!strcmp(other,"var")){
@@ -1781,6 +1813,7 @@ static int compile_empty_scene_initializers(const GbsProject *project,
         ctx->current_open = 1;
         ctx->current_lock = 1;
         ctx->has_wait_local = 0;
+        ctx->has_random_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
         ctx->current_scene_manual_fade = 0;
@@ -1928,6 +1961,7 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->next_sfx_index = 0;
         ctx->sound_dependency_count = 0;
         ctx->has_wait_local = 0;
+        ctx->has_random_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
         ctx->current_scene_auto_fade = 0;
