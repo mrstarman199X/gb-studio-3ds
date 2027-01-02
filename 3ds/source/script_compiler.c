@@ -96,6 +96,7 @@ typedef struct {
     char default_sprite_mode[16];
     const GbsProject *project;
     GbsScriptSource current_source;
+    const GbsScriptEvent *current_event;
     unsigned next_sfx_index;
     ScSoundDependency sound_dependencies[64];
     size_t sound_dependency_count;
@@ -1612,6 +1613,104 @@ static int emit_script_value_rpn(ScContext *ctx,
             return 0;
         }
         return compile_expression_rpn(ctx, expression, 1);
+    }
+
+    if (strcmp(value_type, "numberSymbol") == 0) {
+        char symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, symbol, sizeof(symbol)) ||
+            !safe_symbol(symbol)) {
+            snprintf(ctx->error, sizeof(ctx->error), "ScriptValue number symbol is invalid");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "            .R_INT16 %s\n", symbol);
+    }
+    if (strcmp(value_type, "property") == 0) {
+        char target[GBS_MODEL_TEXT_CAP] = "", property[32] = "";
+        char target_path[GBS_SCRIPT_MAX_PATH], property_path[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(target_path, sizeof(target_path), pointer, "target") ||
+            !append_pointer(property_path, sizeof(property_path), pointer, "property") ||
+            !gbs_json_document_read_string(document, target_path, target, sizeof(target)) ||
+            !gbs_json_document_read_string(document, property_path, property, sizeof(property))) {
+            snprintf(ctx->error, sizeof(ctx->error), "ScriptValue property reference is malformed");
+            return 0;
+        }
+        if (strcmp(target, "camera") == 0) {
+            const char *memory = NULL;
+            const char *memory_type = ".MEM_I8";
+            int shift = 0;
+            if (strcmp(property, "xpos") == 0 || strcmp(property, "pxpos") == 0 ||
+                strcmp(property, "spxpos") == 0) {
+                memory = "camera_x"; memory_type = ".MEM_I16";
+                shift = strcmp(property, "xpos") == 0 ? 8 :
+                        strcmp(property, "pxpos") == 0 ? 5 : 0;
+            } else if (strcmp(property, "ypos") == 0 || strcmp(property, "pypos") == 0 ||
+                       strcmp(property, "spypos") == 0) {
+                memory = "camera_y"; memory_type = ".MEM_I16";
+                shift = strcmp(property, "ypos") == 0 ? 8 :
+                        strcmp(property, "pypos") == 0 ? 5 : 0;
+            } else if (strcmp(property, "xdeadzone") == 0) memory = "camera_deadzone_x";
+            else if (strcmp(property, "ydeadzone") == 0) memory = "camera_deadzone_y";
+            else if (strcmp(property, "xoffset") == 0) memory = "camera_offset_x";
+            else if (strcmp(property, "yoffset") == 0) memory = "camera_offset_y";
+            else if (strcmp(property, "xscroll") == 0) { memory = "scroll_x"; memory_type = ".MEM_I16"; }
+            else if (strcmp(property, "yscroll") == 0) { memory = "scroll_y"; memory_type = ".MEM_I16"; }
+            if (!memory) {
+                snprintf(ctx->error, sizeof(ctx->error), "Unsupported camera ScriptValue property '%s'", property);
+                return 0;
+            }
+            if (!buffer_append(&ctx->body, "            .R_REF_MEM %s, _%s\n",
+                               memory_type, memory)) return 0;
+            if (shift && !buffer_append(&ctx->body,
+                "            .R_INT8 %d\n            .R_OPERATOR .SHR\n", shift)) return 0;
+            return 1;
+        }
+        if (!ctx->current_event) {
+            snprintf(ctx->error, sizeof(ctx->error), "Actor property requires an active event context");
+            return 0;
+        }
+        int actor_index = 0;
+        if (!resolve_script_actor(ctx, ctx->current_event, target, &actor_index)) return 0;
+        ctx->has_actor_local = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_SET_CONST .LOCAL_TMP0_ACTOR, %d\n", actor_index)) return 0;
+        if (strcmp(property, "xpos") == 0 || strcmp(property, "ypos") == 0 ||
+            strcmp(property, "pxpos") == 0 || strcmp(property, "pypos") == 0 ||
+            strcmp(property, "spxpos") == 0 || strcmp(property, "spypos") == 0) {
+            int y_axis = property[0] == 'y';
+            int shift = (strcmp(property, "xpos") == 0 || strcmp(property, "ypos") == 0)
+                ? 8 : (strcmp(property, "pxpos") == 0 || strcmp(property, "pypos") == 0)
+                ? 5 : 0;
+            if (!buffer_append(&ctx->body,
+                "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n"
+                "            .R_REF ^/(.LOCAL_TMP0_ACTOR + %d)/\n",
+                y_axis ? 2 : 1)) return 0;
+            if (shift && !buffer_append(&ctx->body,
+                "            .R_INT8 %d\n            .R_OPERATOR .SHR\n", shift)) return 0;
+            return 1;
+        }
+        if (strcmp(property, "direction") == 0)
+            return buffer_append(&ctx->body,
+                "        VM_ACTOR_GET_DIR .LOCAL_TMP0_ACTOR, ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
+                "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n");
+        if (strcmp(property, "frame") == 0)
+            return buffer_append(&ctx->body,
+                "        VM_ACTOR_GET_ANIM_FRAME .LOCAL_TMP0_ACTOR\n"
+                "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n");
+        snprintf(ctx->error, sizeof(ctx->error), "Unsupported actor ScriptValue property '%s'", property);
+        return 0;
+    }
+    if (strcmp(value_type, "engineField") == 0) {
+        char field[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, field, sizeof(field)) ||
+            !safe_symbol(field)) {
+            snprintf(ctx->error, sizeof(ctx->error), "Engine field ScriptValue reference is malformed");
+            return 0;
+        }
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Engine field '%s' requires the project's embedded engine schema compiler", field);
+        return 0;
     }
 
     if (strcmp(value_type, "variable") == 0) {
@@ -4482,6 +4581,7 @@ static int script_event_bridge(const GbsScriptSource *source,
         (is_scene_init || ctx->current_scene_auto_fade))
         ctx->current_scene_manual_fade = 1;
 
+    ctx->current_event = event;
     if (!compile_event(ctx, event)) {
         char detail[sizeof(ctx->error)];
         snprintf(detail, sizeof(detail), "%s",
