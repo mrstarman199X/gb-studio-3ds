@@ -2293,9 +2293,9 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
     if (strcmp(position, "top") == 0) {
         ctx->has_overlay_dependency = 1;
         if (!buffer_append(&ctx->body,
-            "        VM_PUSH_CONST 0\\n"
-            "        VM_GET_UINT8 .ARG0, _overlay_cut_scanline\\n"
-            "        VM_SET_CONST_UINT8 _overlay_cut_scanline, %u\\n",
+            "        VM_PUSH_CONST 0\n"
+            "        VM_GET_UINT8 .ARG0, _overlay_cut_scanline\n"
+            "        VM_SET_CONST_UINT8 _overlay_cut_scanline, %u\n",
             raw_height * 8u - 1u)) {
             free(pages);
             return 0;
@@ -2311,23 +2311,23 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
                 raw_height, show_frame ? ".UI_DRAW_FRAME" : "0");
         if (ok && i == 0) {
             ok = buffer_append(&ctx->body,
-                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\\n");
+                "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\n");
             if (ok && speed_in == -3)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_SPEED_INSTANT\\n", box_y);
+                    "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_SPEED_INSTANT\n", box_y);
             else if (ok && speed_in == -1)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_IN_SPEED\\n", box_y);
+                    "        VM_OVERLAY_MOVE_TO 0, %d, .OVERLAY_IN_SPEED\n", box_y);
             else if (ok)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_MOVE_TO 0, %d, %d\\n", box_y, speed_in);
+                    "        VM_OVERLAY_MOVE_TO 0, %d, %d\n", box_y, speed_in);
             if (ok)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_SET_SCROLL %d, %d, %d, %d, .UI_COLOR_WHITE\\n",
+                    "        VM_OVERLAY_SET_SCROLL %d, %d, %d, %d, .UI_COLOR_WHITE\n",
                     x, text_y, width, text_height);
         }
         if (ok)
-            ok = buffer_append(&ctx->body, "        VM_SWITCH_TEXT_LAYER .TEXT_LAYER_WIN\\n") &&
+            ok = buffer_append(&ctx->body, "        VM_SWITCH_TEXT_LAYER .TEXT_LAYER_WIN\n") &&
                  append_asm_text_payload(ctx, page, text_prefix);
         if (ok && modal)
             ok = buffer_append(&ctx->body,
@@ -2352,21 +2352,21 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
         if (ok && i + 1u == text_count && modal) {
             if (speed_out == -3)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\\n");
+                    "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_SPEED_INSTANT\n");
             else if (speed_out == -1)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_OUT_SPEED\\n");
+                    "        VM_OVERLAY_MOVE_TO 0, 18, .OVERLAY_OUT_SPEED\n");
             else
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_MOVE_TO 0, 18, %d\\n", speed_out);
+                    "        VM_OVERLAY_MOVE_TO 0, 18, %d\n", speed_out);
             if (ok)
                 ok = buffer_append(&ctx->body,
-                    "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT)/\\n");
+                    "        VM_OVERLAY_WAIT .UI_MODAL, ^/(.UI_WAIT_WINDOW | .UI_WAIT_TEXT)/\n");
             if (ok && strcmp(position, "top") == 0)
                 ok = buffer_append(&ctx->body,
-                    "        VM_IDLE\\n"
-                    "        VM_SET_CONST_UINT8 _overlay_cut_scanline, .ARG0\\n"
-                    "        VM_POP 1\\n");
+                    "        VM_IDLE\n"
+                    "        VM_SET_CONST_UINT8 _overlay_cut_scanline, .ARG0\n"
+                    "        VM_POP 1\n");
         }
     }
     free(pages);
