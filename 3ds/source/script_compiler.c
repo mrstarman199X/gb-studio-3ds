@@ -1231,6 +1231,8 @@ static int resolve_constant_value(ScContext *ctx, const char *id, int *value) {
     return 0;
 }
 
+static int compile_expression_rpn(ScContext *ctx, const char *expression, int emit);
+
 static int emit_script_value_rpn(ScContext *ctx,
                                  const GbsJsonDocument *document,
                                  const char *pointer,
@@ -1282,6 +1284,15 @@ static int emit_script_value_rpn(ScContext *ctx,
         return buffer_append(&ctx->body, "            .R_INT8 1\n");
     if (strcmp(value_type, "false") == 0)
         return buffer_append(&ctx->body, "            .R_INT8 0\n");
+    if (strcmp(value_type, "expression") == 0) {
+        char expression[GBS_SCRIPT_MAX_PATH] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, expression, sizeof(expression))) {
+            snprintf(ctx->error, sizeof(ctx->error), "ScriptValue expression text is invalid");
+            return 0;
+        }
+        return compile_expression_rpn(ctx, expression, 1);
+    }
 
     if (strcmp(value_type, "variable") == 0) {
         char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
@@ -2313,6 +2324,14 @@ static int discover_script_value_variables(ScContext *ctx,
         return resolve_variable(ctx, id, symbol, sizeof(symbol));
     }
 
+    if (strcmp(type, "expression") == 0) {
+        char expression[GBS_SCRIPT_MAX_PATH] = "";
+        char expression_path[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(expression_path, sizeof(expression_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, expression_path, expression, sizeof(expression)))
+            return 1;
+        return compile_expression_rpn(ctx, expression, 0);
+    }
     if (strcmp(type, "not") == 0 || strcmp(type, "rnd") == 0 ||
         strcmp(type, "isqrt") == 0 || strcmp(type, "abs") == 0 ||
         strcmp(type, "neg") == 0 || strcmp(type, "bNOT") == 0) {
