@@ -742,8 +742,6 @@ static int output_script(ScContext *ctx) {
     if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
         fprintf(source, "        VM_RESERVE %d\n",
                 ctx->has_actor_local ? 4 : (ctx->has_camera_local ? 3 : 1)) < 0) ok = 0;
-    if (ok && ctx->current_loop &&
-        fprintf(source, "        VM_IDLE\n        VM_JUMP UPDATE_LOOP_%s$\n", ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
     if (ok && ctx->current_loop &&
@@ -842,6 +840,108 @@ static int read_owner_string(const GbsScriptEvent *event,
     return gbs_json_document_read_string(event->document, pointer, out, cap);
 }
 
+typedef struct {
+    int enabled;
+    int parameter;
+    int value;
+    char output_key[SC_PATH_CAP];
+} ScGroupedScript;
+
+static int classify_grouped_script(const GbsScriptSource *source,
+                                   const GbsScriptEvent *event,
+                                   ScGroupedScript *group) {
+    memset(group, 0, sizeof(*group));
+    char base[GBS_SCRIPT_MAX_PATH];
+    if (!owner_base_pointer(source, base, sizeof(base))) return 1;
+    if (strcmp(source->owner_type, "scene") == 0 &&
+        strncmp(source->script_key, "playerHit", 9) == 0) {
+        group->enabled = 1;
+        group->parameter = 0;
+        if (strcmp(source->script_key, "playerHit1Script") == 0) group->value = 2;
+        else if (strcmp(source->script_key, "playerHit2Script") == 0) group->value = 4;
+        else if (strcmp(source->script_key, "playerHit3Script") == 0) group->value = 8;
+        else group->enabled = 0;
+        if (group->enabled)
+            snprintf(group->output_key, sizeof(group->output_key),
+                     "%s|scene_player_hit", source->resource_path);
+        return 1;
+    }
+    if (strcmp(source->owner_type, "actor") == 0) {
+        char collision_group[32] = "";
+        (void)read_owner_string(event, base, "collisionGroup",
+                                collision_group, sizeof(collision_group));
+        if (!collision_group[0]) return 1;
+        if (strcmp(source->script_key, "script") == 0) {
+            group->enabled = 1;
+            group->parameter = 0;
+            group->value = 0;
+        } else if (strcmp(source->script_key, "hit1Script") == 0) {
+            group->enabled = 1; group->parameter = 0; group->value = 2;
+        } else if (strcmp(source->script_key, "hit2Script") == 0) {
+            group->enabled = 1; group->parameter = 0; group->value = 4;
+        } else if (strcmp(source->script_key, "hit3Script") == 0) {
+            group->enabled = 1; group->parameter = 0; group->value = 8;
+        }
+        if (group->enabled)
+            snprintf(group->output_key, sizeof(group->output_key),
+                     "%s|actor_collision|%s", source->resource_path,
+                     source->owner_id);
+        return 1;
+    }
+    if (strcmp(source->owner_type, "trigger") == 0) {
+        char enter_pointer[GBS_SCRIPT_MAX_PATH], leave_pointer[GBS_SCRIPT_MAX_PATH];
+        size_t enter_count = 0, leave_count = 0;
+        if (!append_pointer(enter_pointer, sizeof(enter_pointer), base, "script") ||
+            !append_pointer(leave_pointer, sizeof(leave_pointer), base, "leaveScript"))
+            return 0;
+        if (!gbs_json_document_array_length(event->document, enter_pointer, &enter_count) ||
+            !gbs_json_document_array_length(event->document, leave_pointer, &leave_count) ||
+            !enter_count || !leave_count) return 1;
+        if (strcmp(source->script_key, "script") == 0) {
+            group->enabled = 1; group->parameter = 0; group->value = 1;
+        } else if (strcmp(source->script_key, "leaveScript") == 0) {
+            group->enabled = 1; group->parameter = 0; group->value = 2;
+        }
+        if (group->enabled)
+            snprintf(group->output_key, sizeof(group->output_key),
+                     "%s|trigger_interaction|%s", source->resource_path,
+                     source->owner_id);
+    }
+    return 1;
+}
+
+static int begin_source_parameter(ScContext *ctx, size_t ordinal,
+                                  int parameter, int value) {
+    if (ctx->source_parameter_active) return 1;
+    if (snprintf(ctx->current_parameter_end_label,
+                 sizeof(ctx->current_parameter_end_label),
+                 "SOURCE_PARAM_END_%lu", (unsigned long)ordinal) >=
+        (int)sizeof(ctx->current_parameter_end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Source parameter label is too long");
+        return 0;
+    }
+    ctx->has_param_local = 1;
+    if (!buffer_append(&ctx->body,
+        "        VM_GET_TLOCAL .LOCAL_TMP0_PARAM, %d\n"
+        "        VM_IF_CONST .EQ, .LOCAL_TMP0_PARAM, %d, SOURCE_PARAM_TRUE_%lu$, 0\n"
+        "        VM_JUMP %s$\n"
+        "SOURCE_PARAM_TRUE_%lu$:\n",
+        parameter, value, (unsigned long)ordinal,
+        ctx->current_parameter_end_label, (unsigned long)ordinal)) return 0;
+    ctx->source_parameter_active = 1;
+    return 1;
+}
+
+static int finish_source_parameter(ScContext *ctx) {
+    if (!ctx->source_parameter_active) return 1;
+    if (!buffer_append(&ctx->body,
+        "        VM_STOP\n"
+        "%s$:\n", ctx->current_parameter_end_label)) return 0;
+    ctx->source_parameter_active = 0;
+    ctx->current_parameter_end_label[0] = '\0';
+    return 1;
+}
+
 static int make_script_symbol(const GbsScriptSource *source,
                               const GbsScriptEvent *event,
                               char *symbol, size_t cap, int *lock_script,
@@ -873,13 +973,16 @@ static int make_script_symbol(const GbsScriptSource *source,
     const char *suffix = NULL;
 
     if (strcmp(source->owner_type, "scene") == 0) {
-        if (strcmp(source->script_key, "script") != 0) {
-            snprintf(error, error_cap,
-                     "Scene hit scripts require the unported INTERNAL_IF_PARAM branch compiler");
+        if (strcmp(source->script_key, "script") == 0) {
+            suffix = "init";
+            *lock_script = 1;
+        } else if (strncmp(source->script_key, "playerHit", 9) == 0) {
+            suffix = "p_hit1";
+            *lock_script = 0;
+        } else {
+            snprintf(error, error_cap, "Unsupported scene script type");
             return 0;
         }
-        suffix = "init";
-        *lock_script = 1;
     } else if (strcmp(source->owner_type, "actor") == 0) {
         if (strcmp(source->script_key, "startScript") == 0) {
             if (!gbs_json_document_read_string(event->document, "/symbol",
@@ -891,31 +994,23 @@ static int make_script_symbol(const GbsScriptSource *source,
             suffix = "init";
             *lock_script = 1;
         } else if (strcmp(source->script_key, "updateScript") == 0) {
-            snprintf(error, error_cap,
-                     "Actor update scripts require the unported loop and VM scheduling compiler");
-            return 0;
+            suffix = "update";
+            *lock_script = 0;
         }
         if (strcmp(source->script_key, "script") == 0) {
-            char group[32] = "";
-            (void)read_owner_string(event, base, "collisionGroup", group, sizeof(group));
-            if (group[0]) {
-                snprintf(error, error_cap,
-                         "Actor collision scripts require the unported INTERNAL_IF_PARAM branch compiler");
-                return 0;
-            }
             suffix = "interact";
             *lock_script = 1;
         } else if (strncmp(source->script_key, "hit", 3) == 0) {
-            char group[32] = "";
-            (void)read_owner_string(event, base, "collisionGroup", group, sizeof(group));
-            if (!group[0]) {
-                *skip_script = 1; /* Desktop compileData does not compile these hit scripts without a collision group. */
+            char group_name[32] = "";
+            (void)read_owner_string(event, base, "collisionGroup", group_name, sizeof(group_name));
+            if (!group_name[0]) {
+                *skip_script = 1;
                 return 1;
             }
-            snprintf(error, error_cap,
-                     "Actor hit scripts require the unported INTERNAL_IF_PARAM branch compiler");
-            return 0;
-        } else {
+            suffix = "interact";
+            *lock_script = 0;
+        } else if (strcmp(source->script_key, "updateScript") != 0 &&
+                   strcmp(source->script_key, "startScript") != 0) {
             snprintf(error, error_cap, "Unsupported actor script type");
             return 0;
         }
@@ -933,13 +1028,8 @@ static int make_script_symbol(const GbsScriptSource *source,
             set_error(error, error_cap, "Trigger script paths are too long");
             return 0;
         }
-        int has_enter = gbs_json_document_array_length(event->document, enter_pointer, &enter_count);
-        int has_leave = gbs_json_document_array_length(event->document, leave_pointer, &leave_count);
-        if (has_enter && has_leave && enter_count && leave_count) {
-            snprintf(error, error_cap,
-                     "Trigger enter and leave scripts require the unported INTERNAL_IF_PARAM branch compiler");
-            return 0;
-        }
+        (void)gbs_json_document_array_length(event->document, enter_pointer, &enter_count);
+        (void)gbs_json_document_array_length(event->document, leave_pointer, &leave_count);
         suffix = "interact";
         *lock_script = 1;
     } else if (strcmp(source->owner_type, "customEvent") == 0) {
