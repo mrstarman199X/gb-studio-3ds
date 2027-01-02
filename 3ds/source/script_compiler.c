@@ -1474,8 +1474,9 @@ static int emit_script_value_rpn(ScContext *ctx,
     }
     if (strcmp(value_type, "len") == 0) {
         char id[GBS_MODEL_TEXT_CAP] = "";
-        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
-            !append_pointer(value_path, sizeof(value_path), value_path, "value") ||
+        char array_value_path[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(array_value_path, sizeof(array_value_path), pointer, "value") ||
+            !append_pointer(value_path, sizeof(value_path), array_value_path, "value") ||
             !gbs_json_document_read_string(document, value_path, id, sizeof(id))) {
             snprintf(ctx->error, sizeof(ctx->error), "Array length ScriptValue is malformed");
             return 0;
@@ -3021,9 +3022,35 @@ static int discover_script_value_variables(ScContext *ctx,
 
     if (strcmp(type, "variable") == 0) {
         char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        char index_path[GBS_SCRIPT_MAX_PATH];
         if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
-            !gbs_json_document_read_string(document, value_path, id, sizeof(id)))
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)) ||
+            !append_pointer(index_path, sizeof(index_path), pointer, "index"))
             return 1;
+        GbsJsonValueType index_type =
+            gbs_json_document_value_type(document, index_path);
+        ScVariable *array_variable = NULL;
+        for (size_t i = 0; i < ctx->variable_count; i++) {
+            if (strcmp(ctx->variables[i].id, id) == 0) {
+                array_variable = &ctx->variables[i];
+                break;
+            }
+        }
+        if (array_variable && array_variable->is_array) {
+            if (index_type == GBS_JSON_INVALID) {
+                snprintf(ctx->error, sizeof(ctx->error),
+                         "Array ScriptValue reference is missing its index");
+                return 0;
+            }
+            return reserve_array_variable(ctx, id, &array_variable) &&
+                   discover_script_value_variables(ctx, document,
+                                                   index_path, depth + 1u);
+        }
+        if (index_type != GBS_JSON_INVALID) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Scalar ScriptValue reference cannot have an array index");
+            return 0;
+        }
         return resolve_variable(ctx, id, symbol, sizeof(symbol));
     }
     if (strcmp(type, "indirect") == 0) {
