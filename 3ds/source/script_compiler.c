@@ -3623,23 +3623,41 @@ static int script_event_bridge(const GbsScriptSource *source,
                                const GbsScriptEvent *event,
                                void *context) {
     ScContext *ctx = (ScContext *)context;
-    char source_key[SC_PATH_CAP];
+    char source_key[SC_PATH_CAP], segment_key[SC_PATH_CAP];
+    ScGroupedScript group;
+    if (!classify_grouped_script(source, event, &group)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not classify grouped GB Studio script source");
+        return 0;
+    }
     int is_scene_init = strcmp(source->owner_type, "scene") == 0 &&
                         strcmp(source->script_key, "script") == 0;
     int is_actor_start = strcmp(source->owner_type, "actor") == 0 &&
                          strcmp(source->script_key, "startScript") == 0;
-    int key_length = is_scene_init || is_actor_start
-        ? snprintf(source_key, sizeof(source_key), "%s|scene_init", source->resource_path)
-        : snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
-                   source->resource_path, source->pointer,
-                   source->owner_type, source->script_key);
-    if (key_length < 0 || (size_t)key_length >= sizeof(source_key)) {
+    int key_length;
+    if (group.enabled) {
+        key_length = snprintf(source_key, sizeof(source_key), "%s", group.output_key);
+    } else if (is_scene_init || is_actor_start) {
+        key_length = snprintf(source_key, sizeof(source_key), "%s|scene_init", source->resource_path);
+    } else {
+        key_length = snprintf(source_key, sizeof(source_key), "%s|%s|%s|%s",
+                              source->resource_path, source->pointer,
+                              source->owner_type, source->script_key);
+    }
+    int segment_length = snprintf(segment_key, sizeof(segment_key), "%s|%s|%s|%s",
+                                  source->resource_path, source->pointer,
+                                  source->owner_type, source->script_key);
+    if (key_length < 0 || (size_t)key_length >= sizeof(source_key) ||
+        segment_length < 0 || (size_t)segment_length >= sizeof(segment_key)) {
         snprintf(ctx->error, sizeof(ctx->error), "Script source key is too long");
         return 0;
     }
 
-    if (!ctx->current_open || strcmp(ctx->current_key, source_key) != 0) {
-        if (!finish_conditionals(ctx)) return 0;
+    int new_script = !ctx->current_open ||
+                     strcmp(ctx->current_key, source_key) != 0;
+    int new_segment = !new_script &&
+                      strcmp(ctx->current_segment_key, segment_key) != 0;
+    if (new_script) {
+        if (!finish_conditionals(ctx) || !finish_source_parameter(ctx)) return 0;
         if (!output_script(ctx)) return 0;
         char symbol[SC_TEXT_CAP] = "";
         int lock_script = 0, skip_script = 0;
@@ -3648,10 +3666,13 @@ static int script_event_bridge(const GbsScriptSource *source,
                                 ctx->error, sizeof(ctx->error))) return 0;
         if (skip_script) return 1;
         snprintf(ctx->current_key, sizeof(ctx->current_key), "%s", source_key);
+        snprintf(ctx->current_segment_key, sizeof(ctx->current_segment_key), "%s", segment_key);
         snprintf(ctx->current_symbol, sizeof(ctx->current_symbol), "%s", symbol);
         ctx->current_open = 1;
         ctx->current_lock = lock_script;
         ctx->current_return_far = strcmp(source->owner_type, "customEvent") == 0;
+        ctx->current_loop = strcmp(source->owner_type, "actor") == 0 &&
+                            strcmp(source->script_key, "updateScript") == 0;
         ctx->current_source = *source;
         ctx->script_dependency_count = 0;
         ctx->next_sfx_index = 0;
@@ -3661,8 +3682,12 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->has_array_local = 0;
         ctx->has_actor_local = 0;
         ctx->has_param_local = 0;
+        ctx->has_camera_local = 0;
+        ctx->has_camera_dependency = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
+        ctx->has_text_dependency = 0;
+        ctx->has_overlay_dependency = 0;
         ctx->current_scene_auto_fade = 0;
         ctx->current_scene_auto_fade_speed = 1;
         ctx->current_scene_manual_fade = 0;
@@ -3696,12 +3721,25 @@ static int script_event_bridge(const GbsScriptSource *source,
                 ctx->current_scene_auto_fade = 1;
                 ctx->current_scene_auto_fade_speed = (int)fade;
             } else {
-                /* GB Studio's default is 1 when older resources omit this field. */
                 ctx->current_scene_auto_fade = 1;
                 ctx->current_scene_auto_fade_speed = 1;
             }
         }
+        if (group.enabled &&
+            !begin_source_parameter(ctx, event->ordinal, group.parameter, group.value))
+            return 0;
+    } else if (new_segment) {
+        if (!finish_conditionals(ctx) || !finish_source_parameter(ctx)) return 0;
+        snprintf(ctx->current_segment_key, sizeof(ctx->current_segment_key), "%s", segment_key);
+        ctx->current_source = *source;
+        if (group.enabled &&
+            !begin_source_parameter(ctx, event->ordinal, group.parameter, group.value))
+            return 0;
     }
+
+    /* Entity metadata follows each visited script segment, even when several
+       arrays are combined into one shared GBVM interaction routine. */
+    ctx->current_source = *source;
 
     if (!prepare_conditional_child(ctx, event)) {
         snprintf(ctx->error, sizeof(ctx->error), "Could not close GB Studio conditional branch");
@@ -3790,7 +3828,8 @@ int gbs_compile_project_scripts(const char *project_root,
 
     GbsProjectScriptWalkStats stats;
     int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
-    if (walk_ok && !finish_conditionals(&context)) {
+    if (walk_ok && (!finish_conditionals(&context) ||
+                    !finish_source_parameter(&context))) {
         snprintf(context.error, sizeof(context.error), "Could not finish nested GB Studio conditional branches");
         walk_ok = 0;
     }
