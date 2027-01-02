@@ -1732,6 +1732,70 @@ static int compile_if_value(ScContext *ctx, const GbsScriptEvent *event) {
                          op, variable, comparator, frame->true_label);
 }
 
+static int compile_if_input(ScContext *ctx, const GbsScriptEvent *event) {
+    static const struct { const char *name; unsigned mask; } keys[] = {
+        {"left", 0x02}, {"right", 0x01}, {"up", 0x04}, {"down", 0x08},
+        {"a", 0x10}, {"b", 0x20}, {"select", 0x40}, {"start", 0x80}
+    };
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    size_t count = 0;
+    unsigned mask = 0;
+    if (!args_pointer(pointer, sizeof(pointer), event, "input") ||
+        !gbs_json_document_array_length(event->document, pointer, &count) ||
+        count > 8u) {
+        snprintf(ctx->error, sizeof(ctx->error), "Input condition has an invalid button list");
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        char item_pointer[GBS_SCRIPT_MAX_PATH], name[16] = "";
+        if (!append_index(item_pointer, sizeof(item_pointer), pointer, i) ||
+            !gbs_json_document_read_string(event->document, item_pointer, name, sizeof(name))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Input condition contains an invalid button name");
+            return 0;
+        }
+        int found = 0;
+        for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+            if (strcmp(name, keys[k].name) == 0) {
+                mask |= keys[k].mask;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported input button '%s'", name);
+            return 0;
+        }
+    }
+    if (!mask) mask = 255u;
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    ctx->has_random_local = 1;
+    return buffer_append(&ctx->body,
+        "        VM_GET_INT8 .LOCAL_TMP0_RAND, ^/(_joypads + 1)/\n"
+        "        VM_RPN\n"
+        "            .R_REF .LOCAL_TMP0_RAND\n"
+        "            .R_INT8 %u\n"
+        "            .R_OPERATOR .B_AND\n"
+        "            .R_STOP\n"
+        "        VM_IF_CONST .NE, .ARG0, 0, %s$, 1\n",
+        mask, frame->true_label);
+}
+
 static int compile_if_variable_compare(ScContext *ctx, const GbsScriptEvent *event) {
     char left_id[GBS_MODEL_TEXT_CAP] = "", right_id[GBS_MODEL_TEXT_CAP] = "";
     char left[SC_TEXT_CAP] = "", right[SC_TEXT_CAP] = "";
@@ -1848,6 +1912,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_if_value(ctx, event);
     if (strcmp(event->command, "EVENT_IF_VALUE_COMPARE") == 0)
         return compile_if_variable_compare(ctx, event);
+    if (strcmp(event->command, "EVENT_IF_INPUT") == 0)
+        return compile_if_input(ctx, event);
 
     if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
         char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
