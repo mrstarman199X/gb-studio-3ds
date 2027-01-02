@@ -3203,7 +3203,6 @@ static int compile_actor_set_position(ScContext *ctx,
         !buffer_append(&ctx->body,
             "            .R_INT8 %d\n"
             "            .R_OPERATOR .SHL\n", shift)) return 0;
-    if (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) return 0;
     if (!buffer_append(&ctx->body, "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n"))
         return 0;
     if (relative && !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n"))
@@ -3576,14 +3575,10 @@ static int compile_actor_move(ScContext *ctx, const GbsScriptEvent *event,
             ? ".ACTOR_ATTR_RELATIVE_SNAP_PX"
             : ".ACTOR_ATTR_RELATIVE_SNAP_TILE",
             sizeof(attr) - strlen(attr) - 1u);
-        if (!buffer_append(&ctx->body,
-                           "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n")) return 0;
     }
     if (!attr[0]) snprintf(attr, sizeof(attr), "0");
 
     if (!buffer_append(&ctx->body, "        VM_RPN\n")) return 0;
-    if (relative &&
-        !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n")) return 0;
     if (!emit_script_value_rpn(ctx, event->document, px, 0u) ||
         !buffer_append(&ctx->body,
             "            .R_INT8 %d\n"
@@ -3592,8 +3587,6 @@ static int compile_actor_move(ScContext *ctx, const GbsScriptEvent *event,
     if (!buffer_append(&ctx->body, "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n"))
         return 0;
 
-    if (relative &&
-        !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n")) return 0;
     if (!emit_script_value_rpn(ctx, event->document, py, 0u) ||
         !buffer_append(&ctx->body,
             "            .R_INT8 %d\n"
