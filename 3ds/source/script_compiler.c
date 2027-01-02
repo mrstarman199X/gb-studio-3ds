@@ -1386,6 +1386,17 @@ static int compile_variable_set(ScContext *ctx, const GbsScriptEvent *event) {
     if (strcmp(value_type, "false") == 0)
         return buffer_append(&ctx->body, "        VM_SET_CONST %s, 0\n", destination);
 
+    /* Arithmetic ScriptValues are JSON objects, not string-valued leaves.
+       Compile them through the recursive GBVM RPN emitter before attempting
+       to read the leaf "value" field. */
+    if (strcmp(value_type, "add") == 0 ||
+        strcmp(value_type, "sub") == 0 ||
+        strcmp(value_type, "mul") == 0 ||
+        strcmp(value_type, "div") == 0 ||
+        strcmp(value_type, "mod") == 0) {
+        return emit_script_value_assignment(ctx, event, value_pointer, destination);
+    }
+
     if (!gbs_json_document_read_string(event->document, raw_value_pointer,
                                        raw_value, sizeof(raw_value))) {
         snprintf(ctx->error, sizeof(ctx->error), "EVENT_SET_VALUE ScriptValue is missing its value");
