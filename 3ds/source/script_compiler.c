@@ -1303,6 +1303,22 @@ static int emit_script_value_rpn(ScContext *ctx,
         return buffer_append(&ctx->body, "            .R_INT16 %d\n", value);
     }
 
+    const char *unary_operator = NULL;
+    if (strcmp(value_type, "not") == 0) unary_operator = ".NOT";
+    else if (strcmp(value_type, "rnd") == 0) unary_operator = ".RND";
+    else if (strcmp(value_type, "isqrt") == 0) unary_operator = ".ISQRT";
+    else if (strcmp(value_type, "abs") == 0) unary_operator = ".ABS";
+    else if (strcmp(value_type, "neg") == 0) unary_operator = ".NEG";
+    else if (strcmp(value_type, "bNOT") == 0) unary_operator = ".B_NOT";
+    if (unary_operator) {
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value")) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unary ScriptValue path is too long");
+            return 0;
+        }
+        if (!emit_script_value_rpn(ctx, document, value_path, depth + 1u)) return 0;
+        return buffer_append(&ctx->body, "            .R_OPERATOR %s\n", unary_operator);
+    }
+
     const char *operator = NULL;
     if (strcmp(value_type, "add") == 0) operator = ".ADD";
     else if (strcmp(value_type, "sub") == 0) operator = ".SUB";
@@ -1315,6 +1331,16 @@ static int emit_script_value_rpn(ScContext *ctx,
     else if (strcmp(value_type, "gt") == 0) operator = ".GT";
     else if (strcmp(value_type, "lte") == 0) operator = ".LTE";
     else if (strcmp(value_type, "gte") == 0) operator = ".GTE";
+    else if (strcmp(value_type, "min") == 0) operator = ".MIN";
+    else if (strcmp(value_type, "max") == 0) operator = ".MAX";
+    else if (strcmp(value_type, "and") == 0) operator = ".AND";
+    else if (strcmp(value_type, "or") == 0) operator = ".OR";
+    else if (strcmp(value_type, "atan2") == 0) operator = ".ATAN2";
+    else if (strcmp(value_type, "shl") == 0) operator = ".SHL";
+    else if (strcmp(value_type, "shr") == 0) operator = ".SHR";
+    else if (strcmp(value_type, "bAND") == 0) operator = ".B_AND";
+    else if (strcmp(value_type, "bOR") == 0) operator = ".B_OR";
+    else if (strcmp(value_type, "bXOR") == 0) operator = ".B_XOR";
     else {
         snprintf(ctx->error, sizeof(ctx->error),
                  "ScriptValue type '%s' is not yet supported by the native RPN compiler",
@@ -2221,12 +2247,24 @@ static int discover_script_value_variables(ScContext *ctx,
         return resolve_variable(ctx, id, symbol, sizeof(symbol));
     }
 
+    if (strcmp(type, "not") == 0 || strcmp(type, "rnd") == 0 ||
+        strcmp(type, "isqrt") == 0 || strcmp(type, "abs") == 0 ||
+        strcmp(type, "neg") == 0 || strcmp(type, "bNOT") == 0) {
+        char value[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(value, sizeof(value), pointer, "value")) return 1;
+        return discover_script_value_variables(ctx, document, value, depth + 1u);
+    }
     if (strcmp(type, "add") == 0 || strcmp(type, "sub") == 0 ||
         strcmp(type, "mul") == 0 || strcmp(type, "div") == 0 ||
         strcmp(type, "mod") == 0 || strcmp(type, "eq") == 0 ||
         strcmp(type, "ne") == 0 || strcmp(type, "lt") == 0 ||
         strcmp(type, "gt") == 0 || strcmp(type, "lte") == 0 ||
-        strcmp(type, "gte") == 0) {
+        strcmp(type, "gte") == 0 || strcmp(type, "min") == 0 ||
+        strcmp(type, "max") == 0 || strcmp(type, "and") == 0 ||
+        strcmp(type, "or") == 0 || strcmp(type, "atan2") == 0 ||
+        strcmp(type, "shl") == 0 || strcmp(type, "shr") == 0 ||
+        strcmp(type, "bAND") == 0 || strcmp(type, "bOR") == 0 ||
+        strcmp(type, "bXOR") == 0) {
         char left[GBS_SCRIPT_MAX_PATH], right[GBS_SCRIPT_MAX_PATH];
         if (!append_pointer(left, sizeof(left), pointer, "valueA") ||
             !append_pointer(right, sizeof(right), pointer, "valueB")) return 1;
