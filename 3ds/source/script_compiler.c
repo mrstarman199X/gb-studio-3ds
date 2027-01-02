@@ -3245,15 +3245,14 @@ static int compile_actor_set_state(ScContext *ctx,
 static int compile_actor_move(ScContext *ctx, const GbsScriptEvent *event,
                               int relative) {
     int actor_index = 0;
-    char pointer[GBS_SCRIPT_MAX_PATH], px[GBS_SCRIPT_MAX_PATH], py[GBS_SCRIPT_MAX_PATH];
+    char px[GBS_SCRIPT_MAX_PATH], py[GBS_SCRIPT_MAX_PATH];
     char units[16] = "tiles", move_type[24] = "horizontal";
     static const char *const collision_names[] = {"walls", "actors"};
-    static const unsigned collision_masks[] = {1u, 2u};
+    static const unsigned collision_values[] = {1u, 2u};
     static const char *const lock_names[] = {"x", "y"};
-    static const unsigned lock_masks[] = {1u, 2u};
-    unsigned collision_mask = 0, collision_bits = 0, lock_mask = 0, lock_bits = 0;
-    const char *collision_attr = "0";
-    const char *move_attr = "0";
+    static const unsigned lock_values[] = {1u, 2u};
+    unsigned collision_mask = 0, unused_bits = 0, lock_mask = 0;
+    char attr[128] = "";
     int shift = 8;
     if (!prepare_actor_reference(ctx, event, &actor_index) ||
         !args_pointer(px, sizeof(px), event, "x") ||
@@ -3273,115 +3272,105 @@ static int compile_actor_move(ScContext *ctx, const GbsScriptEvent *event,
     }
     if (!read_argument_string_array(event, "collideWith",
                                     collision_names, 2,
-                                    &collision_mask, (unsigned *)collision_masks,
+                                    &collision_mask, collision_values,
                                     ctx->error, sizeof(ctx->error)) ||
         !read_argument_string_array(event, "lockDirection",
                                     lock_names, 2,
-                                    &lock_mask, (unsigned *)lock_masks,
+                                    &lock_mask, lock_values,
                                     ctx->error, sizeof(ctx->error))) {
-        /* Older projects store a boolean collision flag rather than an array. */
         char collision_pointer[GBS_SCRIPT_MAX_PATH];
         int old_collision = 0;
         if (args_pointer(collision_pointer, sizeof(collision_pointer), event, "collideWith") &&
             gbs_json_document_read_boolean(event->document, collision_pointer, &old_collision)) {
             collision_mask = old_collision ? 4u : 0u;
+            lock_mask = 0;
             ctx->error[0] = '\0';
         } else {
             return 0;
         }
     }
-    if (collision_mask & 1u) collision_attr = ".ACTOR_ATTR_CHECK_COLL_WALLS";
-    if (collision_mask & 2u) collision_attr =
-        collision_mask & 1u ? "^/(.ACTOR_ATTR_CHECK_COLL_WALLS | .ACTOR_ATTR_CHECK_COLL_ACTORS)/"
-                            : ".ACTOR_ATTR_CHECK_COLL_ACTORS";
-    if (collision_mask & 4u) collision_attr = ".ACTOR_ATTR_CHECK_COLL";
-    if (strcmp(move_type, "horizontal") == 0) move_attr = ".ACTOR_ATTR_H_FIRST";
-    if (strcmp(move_type, "diagonal") == 0) move_attr = ".ACTOR_ATTR_DIAGONAL";
-    if (relative && strcmp(units, "pixels") == 0)
-        collision_attr = collision_mask ? collision_attr : "0";
-    const char *combined = move_attr;
-    if (strcmp(move_attr, "0") != 0 && strcmp(collision_attr, "0") != 0)
-        combined = NULL;
-    else if (strcmp(move_attr, "0") == 0) combined = collision_attr;
-    else combined = move_attr;
-
-    if (relative) {
-        if (!buffer_append(&ctx->body, "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n")) return 0;
+    if (collision_mask & 1u)
+        strncat(attr, ".ACTOR_ATTR_CHECK_COLL_WALLS", sizeof(attr) - strlen(attr) - 1u);
+    if (collision_mask & 2u) {
+        if (attr[0]) strncat(attr, " | ", sizeof(attr) - strlen(attr) - 1u);
+        strncat(attr, ".ACTOR_ATTR_CHECK_COLL_ACTORS", sizeof(attr) - strlen(attr) - 1u);
     }
+    if (collision_mask & 4u)
+        strncat(attr, ".ACTOR_ATTR_CHECK_COLL", sizeof(attr) - strlen(attr) - 1u);
+    if (strcmp(move_type, "horizontal") == 0) {
+        if (attr[0]) strncat(attr, " | ", sizeof(attr) - strlen(attr) - 1u);
+        strncat(attr, ".ACTOR_ATTR_H_FIRST", sizeof(attr) - strlen(attr) - 1u);
+    } else if (strcmp(move_type, "diagonal") == 0) {
+        if (attr[0]) strncat(attr, " | ", sizeof(attr) - strlen(attr) - 1u);
+        strncat(attr, ".ACTOR_ATTR_DIAGONAL", sizeof(attr) - strlen(attr) - 1u);
+    }
+    if (relative) {
+        if (attr[0]) strncat(attr, " | ", sizeof(attr) - strlen(attr) - 1u);
+        strncat(attr, strcmp(units, "pixels") == 0
+            ? ".ACTOR_ATTR_RELATIVE_SNAP_PX"
+            : ".ACTOR_ATTR_RELATIVE_SNAP_TILE",
+            sizeof(attr) - strlen(attr) - 1u);
+        if (!buffer_append(&ctx->body,
+                           "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n")) return 0;
+    }
+    if (!attr[0]) snprintf(attr, sizeof(attr), "0");
+
     if (!buffer_append(&ctx->body, "        VM_RPN\n")) return 0;
     if (relative &&
         !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n")) return 0;
     if (!emit_script_value_rpn(ctx, event->document, px, 0u) ||
-        !buffer_append(&ctx->body, "            .R_INT8 %d\n            .R_OPERATOR .SHL\n", shift) ||
-        (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) ||
-        !buffer_append(&ctx->body, "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n")) return 0;
+        !buffer_append(&ctx->body,
+            "            .R_INT8 %d\n"
+            "            .R_OPERATOR .SHL\n", shift)) return 0;
+    if (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) return 0;
+    if (!buffer_append(&ctx->body, "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n"))
+        return 0;
+
     if (relative &&
         !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n")) return 0;
     if (!emit_script_value_rpn(ctx, event->document, py, 0u) ||
-        !buffer_append(&ctx->body, "            .R_INT8 %d\n            .R_OPERATOR .SHL\n", shift) ||
-        (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) ||
         !buffer_append(&ctx->body,
-            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
-            "            .R_STOP\n")) return 0;
-
-    /* Construct the movement attribute word without relying on C-side bit values. */
+            "            .R_INT8 %d\n"
+            "            .R_OPERATOR .SHL\n", shift)) return 0;
+    if (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) return 0;
     if (!buffer_append(&ctx->body,
-        "        VM_ACTOR_MOVE_TO_INIT .LOCAL_TMP0_ACTOR, ")) return 0;
-    if (collision_mask & 1u) {
-        if (!buffer_append(&ctx->body, ".ACTOR_ATTR_CHECK_COLL_WALLS")) return 0;
-    }
-    if (collision_mask & 2u) {
-        if (!buffer_append(&ctx->body,
-            collision_mask & 1u ? " | .ACTOR_ATTR_CHECK_COLL_ACTORS" :
-                                  ".ACTOR_ATTR_CHECK_COLL_ACTORS")) return 0;
-    }
-    if (collision_mask & 4u) {
-        if (!buffer_append(&ctx->body, ".ACTOR_ATTR_CHECK_COLL")) return 0;
-    }
-    if (move_attr[0] != '0') {
-        if (!buffer_append(&ctx->body,
-            (collision_mask ? " | " : "") )) return 0;
-        if (!buffer_append(&ctx->body, "%s", move_attr)) return 0;
-    }
-    if (!collision_mask && move_attr[0] == '0' &&
-        !buffer_append(&ctx->body, "0")) return 0;
-    if (relative && strcmp(units, "pixels") == 0) {
-        if (!buffer_append(&ctx->body, " | .ACTOR_ATTR_RELATIVE_SNAP_PX")) return 0;
-    } else if (relative) {
-        if (!buffer_append(&ctx->body, " | .ACTOR_ATTR_RELATIVE_SNAP_TILE")) return 0;
-    }
-    if (!buffer_append(&ctx->body, "\n")) return 0;
+        "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
+        "            .R_STOP\n"
+        "        VM_ACTOR_MOVE_TO_INIT .LOCAL_TMP0_ACTOR, %s\n", attr)) return 0;
 
-    int move_x = 1, move_y = 1;
     int lock_x = (lock_mask & 1u) != 0;
     int lock_y = (lock_mask & 2u) != 0;
-    if (move_type == NULL) move_x = move_y = 1;
-    if (move_x && !move_y) return 1;
-    if (!lock_x) {
-        if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_SET_DIR_X .LOCAL_TMP0_ACTOR\n")) return 0;
-    } else if (!buffer_append(&ctx->body, "        VM_ACTOR_SET_ANIM_MOVING .LOCAL_TMP0_ACTOR\n")) return 0;
-    if (strcmp(move_type, "vertical") != 0) {
-        if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_X .LOCAL_TMP0_ACTOR, ")) return 0;
-        if (move_attr[0] != '0' && !buffer_append(&ctx->body, "%s", move_attr)) return 0;
-        if (move_attr[0] == '0' && !buffer_append(&ctx->body, "0")) return 0;
-        if (!buffer_append(&ctx->body, "\n")) return 0;
-    }
-    if (strcmp(move_type, "horizontal") != 0) {
+    if (strcmp(move_type, "diagonal") == 0) {
         if (!lock_y) {
-            if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_SET_DIR_Y .LOCAL_TMP0_ACTOR\n")) return 0;
-        } else if (!buffer_append(&ctx->body, "        VM_ACTOR_SET_ANIM_MOVING .LOCAL_TMP0_ACTOR\n")) return 0;
-        if (strcmp(move_type, "vertical") == 0) {
-            if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_Y .LOCAL_TMP0_ACTOR, ")) return 0;
-        } else {
-            if (!buffer_append(&ctx->body, "        VM_ACTOR_MOVE_TO_XY .LOCAL_TMP0_ACTOR, ")) return 0;
-        }
-        if (move_attr[0] != '0' && !buffer_append(&ctx->body, "%s", move_attr)) return 0;
-        if (move_attr[0] == '0' && !buffer_append(&ctx->body, "0")) return 0;
-        if (!buffer_append(&ctx->body, "\n")) return 0;
+            if (!buffer_append(&ctx->body,
+                "        VM_ACTOR_MOVE_TO_SET_DIR_Y .LOCAL_TMP0_ACTOR\n")) return 0;
+        } else if (!lock_x) {
+            if (!buffer_append(&ctx->body,
+                "        VM_ACTOR_MOVE_TO_SET_DIR_X .LOCAL_TMP0_ACTOR\n")) return 0;
+        } else if (!buffer_append(&ctx->body,
+            "        VM_ACTOR_SET_ANIM_MOVING .LOCAL_TMP0_ACTOR\n")) return 0;
+        return buffer_append(&ctx->body,
+            "        VM_ACTOR_MOVE_TO_XY .LOCAL_TMP0_ACTOR, %s\n", attr);
+    }
+
+    int x_first = strcmp(move_type, "horizontal") == 0;
+    for (int step = 0; step < 2; step++) {
+        int axis_x = x_first ? (step == 0) : (step == 1);
+        int locked = axis_x ? lock_x : lock_y;
+        if (locked) {
+            if (!buffer_append(&ctx->body,
+                "        VM_ACTOR_SET_ANIM_MOVING .LOCAL_TMP0_ACTOR\n")) return 0;
+        } else if (!buffer_append(&ctx->body,
+            axis_x
+                ? "        VM_ACTOR_MOVE_TO_SET_DIR_X .LOCAL_TMP0_ACTOR\n"
+                : "        VM_ACTOR_MOVE_TO_SET_DIR_Y .LOCAL_TMP0_ACTOR\n")) return 0;
+        if (!buffer_append(&ctx->body,
+            axis_x
+                ? "        VM_ACTOR_MOVE_TO_X .LOCAL_TMP0_ACTOR, %s\n"
+                : "        VM_ACTOR_MOVE_TO_Y .LOCAL_TMP0_ACTOR, %s\n", attr)) return 0;
     }
     (void)actor_index;
-    (void)pointer;
-    (void)combined;
+    (void)unused_bits;
     return 1;
 }
 
