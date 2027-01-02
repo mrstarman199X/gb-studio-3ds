@@ -3443,36 +3443,45 @@ static int compile_actor_get_frame(ScContext *ctx,
 
 static int compile_actor_set_bounds(ScContext *ctx,
                                     const GbsScriptEvent *event) {
-    char fields[4][GBS_SCRIPT_MAX_PATH];
-    static const char *const keys[] = {"x", "x", "y", "y"};
-    static const int subtractions[] = {0, 1, 0, 1};
-    char width[GBS_SCRIPT_MAX_PATH], height[GBS_SCRIPT_MAX_PATH];
-    if (!args_pointer(fields[0], sizeof(fields[0]), event, "x") ||
-        !args_pointer(width, sizeof(width), event, "width") ||
-        !args_pointer(fields[2], sizeof(fields[2]), event, "y") ||
-        !args_pointer(height, sizeof(height), event, "height")) return 0;
-    const char *value_paths[] = {fields[0], NULL, fields[2], NULL};
-    char right_path[GBS_SCRIPT_MAX_PATH], bottom_path[GBS_SCRIPT_MAX_PATH];
-    /* Right/bottom are inclusive subpixel bounds. */
-    if (!args_pointer(right_path, sizeof(right_path), event, "x") ||
-        !args_pointer(bottom_path, sizeof(bottom_path), event, "y")) return 0;
+    char x_pointer[GBS_SCRIPT_MAX_PATH], y_pointer[GBS_SCRIPT_MAX_PATH];
+    char width_pointer[GBS_SCRIPT_MAX_PATH], height_pointer[GBS_SCRIPT_MAX_PATH];
+    char actor_id[GBS_MODEL_TEXT_CAP] = "";
+    int actor_index = 0;
+    if (!read_argument_string(event, "actorId", actor_id, sizeof(actor_id)) ||
+        !resolve_script_actor(ctx, event, actor_id, &actor_index) ||
+        !args_pointer(x_pointer, sizeof(x_pointer), event, "x") ||
+        !args_pointer(y_pointer, sizeof(y_pointer), event, "y") ||
+        !args_pointer(width_pointer, sizeof(width_pointer), event, "width") ||
+        !args_pointer(height_pointer, sizeof(height_pointer), event, "height")) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Actor collision-box parameters are malformed");
+        return 0;
+    }
     ctx->has_actor_bounds_local = 1;
-    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
-        !emit_script_value_rpn(ctx, event->document, value_paths[0], 0u) ||
-        !buffer_append(&ctx->body, "            .R_INT8 5\n            .R_OPERATOR .SHL\n            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 1)/\n") ||
-        !emit_script_value_rpn(ctx, event->document, right_path, 0u) ||
-        !emit_script_value_rpn(ctx, event->document, width, 0u) ||
+    if (!buffer_append(&ctx->body,
+        "        VM_SET_CONST .LOCAL_TMP0_ACTOR_BOUNDS, %d\n"
+        "        VM_RPN\n", actor_index) ||
+        !emit_script_value_rpn(ctx, event->document, x_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 5\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 1)/\n") ||
+        !emit_script_value_rpn(ctx, event->document, x_pointer, 0u) ||
+        !emit_script_value_rpn(ctx, event->document, width_pointer, 0u) ||
         !buffer_append(&ctx->body,
             "            .R_INT8 5\n"
             "            .R_OPERATOR .SHL\n"
             "            .R_OPERATOR .ADD\n"
             "            .R_INT8 1\n"
             "            .R_OPERATOR .SUB\n"
-            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 2)/\n")) return 0;
-    if (!emit_script_value_rpn(ctx, event->document, value_paths[2], 0u) ||
-        !buffer_append(&ctx->body, "            .R_INT8 5\n            .R_OPERATOR .SHL\n            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 3)/\n") ||
-        !emit_script_value_rpn(ctx, event->document, bottom_path, 0u) ||
-        !emit_script_value_rpn(ctx, event->document, height, 0u) ||
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 2)/\n") ||
+        !emit_script_value_rpn(ctx, event->document, y_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 5\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 3)/\n") ||
+        !emit_script_value_rpn(ctx, event->document, y_pointer, 0u) ||
+        !emit_script_value_rpn(ctx, event->document, height_pointer, 0u) ||
         !buffer_append(&ctx->body,
             "            .R_INT8 5\n"
             "            .R_OPERATOR .SHL\n"
@@ -3480,14 +3489,9 @@ static int compile_actor_set_bounds(ScContext *ctx,
             "            .R_INT8 1\n"
             "            .R_OPERATOR .SUB\n"
             "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 4)/\n"
-            "            .R_STOP\n")) return 0;
-    /* Use the selected actor as the destination for the newly calculated bounds. */
-    int actor_index = 0;
-    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
-    (void)keys;
-    (void)subtractions;
-    return buffer_append(&ctx->body,
-                         "        VM_ACTOR_SET_BOUNDS .LOCAL_TMP0_ACTOR_BOUNDS\n");
+            "            .R_STOP\n"
+            "        VM_ACTOR_SET_BOUNDS .LOCAL_TMP0_ACTOR_BOUNDS\n")) return 0;
+    return 1;
 }
 
 static int compile_actor_emote(ScContext *ctx,
