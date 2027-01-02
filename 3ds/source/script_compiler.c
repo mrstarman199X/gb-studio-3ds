@@ -69,6 +69,7 @@ typedef struct {
     int has_camera_local;
     int has_camera_dependency;
     int has_array_local;
+    int has_actor_local;
     int has_wait_call;
     int has_fade_dependency;
     int has_text_dependency;
@@ -84,6 +85,7 @@ typedef struct {
     int current_scene_manual_fade;
     char default_sprite_mode[16];
     const GbsProject *project;
+    GbsScriptSource current_source;
     unsigned next_sfx_index;
     ScSoundDependency sound_dependencies[64];
     size_t sound_dependency_count;
@@ -718,6 +720,8 @@ static int output_script(ScContext *ctx) {
         fputs(".LOCAL_TMP0_CAMERA_SHAKE_ARGS = -3\n", source) < 0) ok = 0;
     if (ok && ctx->has_array_local &&
         fputs(".LOCAL_TMP0_ARRAY_PTR = -1\n", source) < 0) ok = 0;
+    if (ok && ctx->has_actor_local &&
+        fputs(".LOCAL_TMP0_ACTOR = -4\n", source) < 0) ok = 0;
     if (ok && fprintf(source,
         "___bank_%s = 255\n"
         ".globl ___bank_%s\n\n"
@@ -725,8 +729,9 @@ static int output_script(ScContext *ctx) {
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
 
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local) &&
-        fprintf(source, "        VM_RESERVE %d\n", ctx->has_camera_local ? 3 : 1) < 0) ok = 0;
+    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local) &&
+        fprintf(source, "        VM_RESERVE %d\n",
+                ctx->has_actor_local ? 4 : (ctx->has_camera_local ? 3 : 1)) < 0) ok = 0;
     if (ok && ctx->body.length &&
         fwrite(ctx->body.data, 1, ctx->body.length, source) != ctx->body.length) ok = 0;
     if (ok && fputs(ctx->current_return_far ? "        VM_RET_FAR\n" : "        VM_STOP\n", source) < 0) ok = 0;
@@ -787,6 +792,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_camera_local = 0;
     ctx->has_camera_dependency = 0;
     ctx->has_array_local = 0;
+    ctx->has_actor_local = 0;
     ctx->has_wait_call = 0;
     ctx->has_fade_dependency = 0;
     ctx->has_text_dependency = 0;
@@ -3204,11 +3210,14 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->current_open = 1;
         ctx->current_lock = lock_script;
         ctx->current_return_far = strcmp(source->owner_type, "customEvent") == 0;
+        ctx->current_source = *source;
         ctx->script_dependency_count = 0;
         ctx->next_sfx_index = 0;
         ctx->sound_dependency_count = 0;
         ctx->has_wait_local = 0;
         ctx->has_random_local = 0;
+        ctx->has_array_local = 0;
+        ctx->has_actor_local = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
         ctx->current_scene_auto_fade = 0;
