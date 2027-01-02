@@ -72,6 +72,7 @@ typedef struct {
     int has_wait_local;
     int has_random_local;
     int has_camera_local;
+    int has_camera_move_local;
     int has_camera_dependency;
     int has_array_local;
     int has_actor_local;
@@ -724,6 +725,8 @@ static int output_script(ScContext *ctx) {
         fputs(".LOCAL_TMP0_RAND = -1\n", source) < 0) ok = 0;
     if (ok && ctx->has_camera_local &&
         fputs(".LOCAL_TMP0_CAMERA_SHAKE_ARGS = -3\n", source) < 0) ok = 0;
+    if (ok && ctx->has_camera_move_local &&
+        fputs(".LOCAL_TMP0_CAMERA_MOVE_ARGS = -2\n", source) < 0) ok = 0;
     if (ok && ctx->has_array_local &&
         fputs(".LOCAL_TMP0_ARRAY_PTR = -1\n", source) < 0) ok = 0;
     if (ok && ctx->has_actor_local &&
@@ -736,9 +739,11 @@ static int output_script(ScContext *ctx) {
         "_%s::\n",
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
+    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_camera_move_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
         fprintf(source, "        VM_RESERVE %d\n",
-                ctx->has_actor_local ? 4 : (ctx->has_camera_local ? 3 : 1)) < 0) ok = 0;
+                ctx->has_actor_local ? 4 :
+                (ctx->has_camera_local ? 3 :
+                 (ctx->has_camera_move_local ? 2 : 1))) < 0) ok = 0;
     if (ok && ctx->current_loop &&
         fprintf(source, "UPDATE_LOOP_%s$:\n", ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->body.length &&
@@ -805,6 +810,7 @@ static int output_script(ScContext *ctx) {
     ctx->has_wait_local = 0;
     ctx->has_random_local = 0;
     ctx->has_camera_local = 0;
+    ctx->has_camera_move_local = 0;
     ctx->has_camera_dependency = 0;
     ctx->has_array_local = 0;
     ctx->has_actor_local = 0;
@@ -2532,6 +2538,137 @@ static int compile_camera_shake(ScContext *ctx, const GbsScriptEvent *event) {
     return 1;
 }
 
+
+static int compile_camera_move(ScContext *ctx, const GbsScriptEvent *event) {
+    char x_pointer[GBS_SCRIPT_MAX_PATH], y_pointer[GBS_SCRIPT_MAX_PATH];
+    char units[16] = "tiles";
+    double speed = 1.0;
+    if (!args_pointer(x_pointer, sizeof(x_pointer), event, "x") ||
+        !args_pointer(y_pointer, sizeof(y_pointer), event, "y")) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera movement coordinates are missing");
+        return 0;
+    }
+    (void)read_argument_string(event, "units", units, sizeof(units));
+    if (strcmp(units, "tiles") != 0 && strcmp(units, "pixels") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera movement units must be tiles or pixels");
+        return 0;
+    }
+    if (!read_argument_number_default(event, "speed", 1.0, &speed) ||
+        !isfinite(speed) || speed < 0.0 || speed > 255.0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera movement speed must be from 0 to 255");
+        return 0;
+    }
+    ctx->has_camera_move_local = 1;
+    int shift = strcmp(units, "pixels") == 0 ? 5 : 8;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, x_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 %d\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_INT16 2560\n"
+            "            .R_OPERATOR .ADD\n"
+            "            .R_REF_SET .LOCAL_TMP0_CAMERA_MOVE_ARGS\n",
+            shift) ||
+        !emit_script_value_rpn(ctx, event->document, y_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 %d\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_INT16 2304\n"
+            "            .R_OPERATOR .ADD\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_CAMERA_MOVE_ARGS + 1)/\n"
+            "            .R_STOP\n", shift)) return 0;
+    if (speed <= 0.0)
+        return buffer_append(&ctx->body,
+                             "        VM_CAMERA_SET_POS .LOCAL_TMP0_CAMERA_MOVE_ARGS\n");
+    return buffer_append(&ctx->body,
+        "        VM_CAMERA_MOVE_TO .LOCAL_TMP0_CAMERA_MOVE_ARGS, %.0f, .CAMERA_UNLOCK\n",
+        floor(speed * 32.0 + 0.5));
+}
+
+static int compile_camera_set_lock(ScContext *ctx,
+                                   const GbsScriptEvent *event) {
+    static const char *const axis_names[] = {"x", "y"};
+    static const unsigned axis_values[] = {1u, 2u};
+    static const char *const prevent_names[] = {"left", "right", "up", "down"};
+    static const unsigned prevent_values[] = {1u, 2u, 4u, 8u};
+    unsigned axis = 0, unused = 0, prevent = 0;
+    if (!read_argument_string_array(event, "axis", axis_names, 2,
+                                    &axis, axis_values, ctx->error, sizeof(ctx->error)) ||
+        !read_argument_string_array(event, "preventScroll", prevent_names, 4,
+                                    &prevent, prevent_values, ctx->error, sizeof(ctx->error)))
+        return 0;
+    if (!axis) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera lock must specify at least one axis");
+        return 0;
+    }
+    ctx->has_actor_local = 1;
+    if (!buffer_append(&ctx->body,
+        "        VM_SET_CONST .LOCAL_TMP0_ACTOR, 0\n"
+        "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n"
+        "        VM_RPN\n"
+        "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
+        "            .R_INT16 256\n"
+        "            .R_OPERATOR .ADD\n"
+        "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
+        "            .R_INT16 256\n"
+        "            .R_OPERATOR .ADD\n"
+        "            .R_STOP\n")) return 0;
+    if (!buffer_append(&ctx->body, "        VM_CAMERA_SET_POS .ARG1\n")) return 0;
+    if (!buffer_append(&ctx->body, "        VM_CAMERA_MOVE_TO .ARG1, 0, ")) return 0;
+    int wrote = 0;
+#define CAM_FLAG(bit, label) do { \
+    if ((bit)) { \
+        if (wrote && !buffer_append(&ctx->body, " | ")) return 0; \
+        if (!buffer_append(&ctx->body, "%s", (label))) return 0; \
+        wrote = 1; \
+    } \
+} while (0)
+    CAM_FLAG(axis & 1u, ".CAMERA_LOCK_X");
+    CAM_FLAG(axis & 2u, ".CAMERA_LOCK_Y");
+    CAM_FLAG(prevent & 1u, ".CAMERA_LOCK_X_MIN");
+    CAM_FLAG(prevent & 2u, ".CAMERA_LOCK_X_MAX");
+    CAM_FLAG(prevent & 4u, ".CAMERA_LOCK_Y_MIN");
+    CAM_FLAG(prevent & 8u, ".CAMERA_LOCK_Y_MAX");
+#undef CAM_FLAG
+    if (!wrote && !buffer_append(&ctx->body, "0")) return 0;
+    (void)unused;
+    return buffer_append(&ctx->body, "\n        VM_POP 2\n");
+}
+
+static int compile_camera_property(ScContext *ctx,
+                                   const GbsScriptEvent *event) {
+    char property[64] = "", pointer[GBS_SCRIPT_MAX_PATH];
+    if (!read_argument_string(event, "property", property, sizeof(property)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "value")) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera property event is malformed");
+        return 0;
+    }
+    const char *symbol = NULL;
+    int clamp_deadzone = 0;
+    if (strcmp(property, "camera_deadzone_x") == 0 ||
+        strcmp(property, "camera_deadzone_y") == 0) {
+        symbol = property;
+        clamp_deadzone = 1;
+    } else if (strcmp(property, "camera_offset_x") == 0 ||
+               strcmp(property, "camera_offset_y") == 0) {
+        symbol = property;
+    } else {
+        snprintf(ctx->error, sizeof(ctx->error), "Unsupported camera property '%s'", property);
+        return 0;
+    }
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, pointer, 0u)) return 0;
+    if (clamp_deadzone &&
+        !buffer_append(&ctx->body,
+            "            .R_INT16 0\n"
+            "            .R_OPERATOR .MAX\n"
+            "            .R_INT16 40\n"
+            "            .R_OPERATOR .MIN\n")) return 0;
+    return buffer_append(&ctx->body,
+        "            .R_REF_SET ^/(_%s)/\n"
+        "            .R_STOP\n", symbol);
+}
+
 static int compile_overlay_event(ScContext *ctx, const GbsScriptEvent *event) {
     int x = 0, y = 0, speed = -3;
     if (strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0)
@@ -3516,6 +3653,13 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_input_await(ctx, event);
     if (strcmp(event->command, "EVENT_CAMERA_SHAKE") == 0)
         return compile_camera_shake(ctx, event);
+    if (strcmp(event->command, "EVENT_CAMERA_MOVE_TO") == 0 ||
+        strcmp(event->command, "EVENT_CAMERA_SET_POSITION") == 0)
+        return compile_camera_move(ctx, event);
+    if (strcmp(event->command, "EVENT_CAMERA_SET_LOCK") == 0)
+        return compile_camera_set_lock(ctx, event);
+    if (strcmp(event->command, "EVENT_CAMERA_PROPERTY_SET") == 0)
+        return compile_camera_property(ctx, event);
     if (strcmp(event->command, "EVENT_CALL_CUSTOM_EVENT") == 0)
         return compile_call_custom_event(ctx, event);
 
@@ -3719,6 +3863,7 @@ static int compile_empty_scene_initializers(const GbsProject *project,
         ctx->has_wait_local = 0;
         ctx->has_random_local = 0;
         ctx->has_camera_local = 0;
+        ctx->has_camera_move_local = 0;
         ctx->has_camera_dependency = 0;
         ctx->has_wait_call = 0;
         ctx->has_fade_dependency = 0;
