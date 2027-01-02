@@ -1443,7 +1443,7 @@ static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
             floor(minimum) != minimum || floor(maximum) != maximum ||
             minimum < -32768 || minimum > 32767 ||
             maximum < minimum || maximum > 32767 ||
-            maximum - minimum + 1 > 32767) {
+            maximum - minimum > 32767) {
             snprintf(ctx->error, sizeof(ctx->error),
                      "Random assignment/operation needs valid integer min/max bounds with a range no larger than 32767");
             return 0;
