@@ -23,7 +23,7 @@ def fail(message):
 def png_dimensions(path):
     with path.open("rb") as stream:
         header = stream.read(24)
-    if len(header) != 24 or header[:8] != b"\\x89PNG\\r\\n\\x1a\\n":
+    if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
         fail(f"{path.relative_to(TEMPLATE)} is not a valid PNG header")
     if header[12:16] != b"IHDR":
         fail(f"{path.relative_to(TEMPLATE)} has no PNG IHDR")
