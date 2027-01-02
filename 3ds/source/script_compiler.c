@@ -1641,6 +1641,13 @@ static int compile_variables_reset(ScContext *ctx) {
 static int close_conditional_frame(ScContext *ctx) {
     if (!ctx->conditional_depth) return 1;
     ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (frame->is_loop == 2) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\n"
+            "%s$:\n", frame->true_label, frame->end_label)) return 0;
+        ctx->conditional_depth--;
+        return 1;
+    }
     if (frame->is_loop) {
         if (!buffer_append(&ctx->body,
             "        VM_IDLE\n"
@@ -1849,6 +1856,37 @@ static int compile_if_variable_compare(ScContext *ctx, const GbsScriptEvent *eve
                          op, left, right, frame->true_label);
 }
 
+static int compile_event_loop_while(ScContext *ctx,
+                                    const GbsScriptEvent *event) {
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    if (!args_pointer(pointer, sizeof(pointer), event, "condition")) {
+        snprintf(ctx->error, sizeof(ctx->error), "While-loop condition path is too long");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Loop nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->is_loop = 2;
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "WHILE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "WHILE_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "While-loop label is too long");
+        return 0;
+    }
+    ctx->has_random_local = 1;
+    return buffer_append(&ctx->body, "%s$:\n        VM_RPN\n", frame->true_label) &&
+           emit_script_value_rpn(ctx, event->document, pointer, 0u) &&
+           buffer_append(&ctx->body,
+               "            .R_STOP\n"
+               "        VM_IF_CONST .EQ, .ARG0, 0, %s$, 1\n",
+               frame->end_label);
+}
+
 static int compile_event_loop(ScContext *ctx,
                                   const GbsScriptEvent *event) {
     if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
@@ -1910,6 +1948,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
 
     if (strcmp(event->command, "EVENT_LOOP") == 0)
         return compile_event_loop(ctx, event);
+    if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0)
+        return compile_event_loop_while(ctx, event);
     if (strcmp(event->command, "EVENT_IF_TRUE") == 0)
         return compile_if_variable(ctx, event, 0);
     if (strcmp(event->command, "EVENT_IF_FALSE") == 0)
@@ -2207,6 +2247,14 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
     char symbol[SC_TEXT_CAP] = "";
     if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
         return reserve_all_global_variables(ctx);
+
+    if (strcmp(event->command, "EVENT_LOOP_WHILE") == 0) {
+        char condition_pointer[GBS_SCRIPT_MAX_PATH];
+        if (!args_pointer(condition_pointer, sizeof(condition_pointer), event, "condition"))
+            return 1;
+        return discover_script_value_variables(ctx, event->document,
+                                                condition_pointer, 0u);
+    }
 
     if (strcmp(event->command, "EVENT_SET_VALUE") == 0) {
         if (!read_argument_string(event, "variable", id, sizeof(id)))
