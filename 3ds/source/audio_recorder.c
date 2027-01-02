@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <string.h>
 
 #define MIC_BUFFER_SIZE 0x30000
 #define AUDIO_BUFFER_SIZE 0x100000
