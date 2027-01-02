@@ -1870,6 +1870,35 @@ static int compile_if_input(ScContext *ctx, const GbsScriptEvent *event) {
         mask, frame->true_label);
 }
 
+static int compile_if_expression(ScContext *ctx, const GbsScriptEvent *event) {
+    char expression[GBS_SCRIPT_MAX_PATH] = "";
+    (void)read_argument_string(event, "expression", expression, sizeof(expression));
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !compile_expression_rpn(ctx, expression, 1) ||
+        !buffer_append(&ctx->body,
+            "            .R_STOP\n"
+            "        VM_IF_CONST .NE, .ARG0, 0, %s$, 1\n",
+            frame->true_label)) return 0;
+    return 1;
+}
+
 static int compile_if_variable_compare(ScContext *ctx, const GbsScriptEvent *event) {
     char left_id[GBS_MODEL_TEXT_CAP] = "", right_id[GBS_MODEL_TEXT_CAP] = "";
     char left[SC_TEXT_CAP] = "", right[SC_TEXT_CAP] = "";
