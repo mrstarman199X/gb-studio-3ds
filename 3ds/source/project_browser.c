@@ -164,9 +164,9 @@ static void inspect_selected_project(PrintConsole *top_console,
     consoleSelect(top_console);
     consoleClear();
     printf("\x1b[1;1HGB STUDIO - PROJECT DETAILS");
-    printf("\x1b[3;1HName: %s", model.name);
-    printf("\x1b[5;1HAuthor: %s", model.author);
-    printf("\x1b[7;1HProject version: %s", model.version);
+    printf("\x1b[3;1HName: %.43s", model.name);
+    printf("\x1b[5;1HAuthor: %.42s", model.author);
+    printf("\x1b[7;1HProject version: %.31s", model.version);
     printf("\x1b[10;1HResources: %lu", (unsigned long)model.resource_count);
     printf("\x1b[11;1HSprites: %lu  Backgrounds: %lu", (unsigned long)sprites, (unsigned long)backgrounds);
     printf("\x1b[12;1HScenes: %lu  Actors: %lu", (unsigned long)scenes, (unsigned long)actors);
@@ -175,7 +175,7 @@ static void inspect_selected_project(PrintConsole *top_console,
     printf("\x1b[15;1HFonts: %lu  Tilesets: %lu", (unsigned long)fonts, (unsigned long)tilesets);
     printf("\x1b[16;1HInvalid resources: %lu%s", (unsigned long)model.invalid_resource_count, model.truncated ? " (index full)" : "");
     printf("\x1b[18;1HProject folder:");
-    printf("\x1b[19;1H%s", project_path);
+    printf("\x1b[19;1H%.48s", project_path);
 
     consoleSelect(bottom_console);
     consoleClear();
