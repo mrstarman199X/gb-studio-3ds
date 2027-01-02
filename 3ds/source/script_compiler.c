@@ -1250,14 +1250,6 @@ static int emit_script_value_rpn(ScContext *ctx,
         return 0;
     }
 
-    if (strcmp(value_type, "add") == 0 ||
-        strcmp(value_type, "sub") == 0 ||
-        strcmp(value_type, "mul") == 0 ||
-        strcmp(value_type, "div") == 0 ||
-        strcmp(value_type, "mod") == 0) {
-        return emit_script_value_assignment(ctx, event, value_pointer, destination);
-    }
-
     if (strcmp(value_type, "number") == 0) {
         double value = 0;
         if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
