@@ -76,6 +76,7 @@ typedef struct {
     int has_camera_dependency;
     int has_array_local;
     int has_actor_local;
+    int has_actor_bounds_local;
     int has_param_local;
     int has_wait_call;
     int has_fade_dependency;
@@ -99,6 +100,8 @@ typedef struct {
     ScSoundDependency sound_dependencies[64];
     size_t sound_dependency_count;
     ScEmittedSymbol *emitted_symbols;
+    ScEmittedSymbol asset_dependencies[64];
+    size_t asset_dependency_count;
     ScEmittedSymbol script_dependencies[64];
     size_t script_dependency_count;
     ScConditionalFrame conditional_stack[GBS_SCRIPT_MAX_DEPTH + 1];
@@ -836,6 +839,10 @@ static int output_script(ScContext *ctx) {
         const char *symbol = ctx->script_dependencies[i].symbol;
         if (fprintf(source, ".globl ___bank_%s, _%s\n", symbol, symbol) < 0) ok = 0;
     }
+    for (size_t i = 0; ok && i < ctx->asset_dependency_count; i++) {
+        const char *symbol = ctx->asset_dependencies[i].symbol;
+        if (fprintf(source, ".globl ___bank_%s, _%s\n", symbol, symbol) < 0) ok = 0;
+    }
     if (ok && fputs("\n.area _CODE_255\n", source) < 0) ok = 0;
     if (ok && ctx->has_wait_local &&
         fputs(".LOCAL_TMP0_WAIT_ARGS = -1\n", source) < 0) ok = 0;
@@ -849,6 +856,8 @@ static int output_script(ScContext *ctx) {
         fputs(".LOCAL_TMP0_ARRAY_PTR = -1\n", source) < 0) ok = 0;
     if (ok && ctx->has_actor_local &&
         fputs(".LOCAL_TMP0_ACTOR = -4\n", source) < 0) ok = 0;
+    if (ok && ctx->has_actor_bounds_local &&
+        fputs(".LOCAL_TMP0_ACTOR_BOUNDS = -5\n", source) < 0) ok = 0;
     if (ok && ctx->has_param_local &&
         fputs(".LOCAL_TMP0_PARAM = -1\n", source) < 0) ok = 0;
     if (ok && fprintf(source,
@@ -857,11 +866,12 @@ static int output_script(ScContext *ctx) {
         "_%s::\n",
         ctx->current_symbol, ctx->current_symbol, ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->current_lock && fputs("        VM_LOCK\n", source) < 0) ok = 0;
-    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_camera_move_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_param_local) &&
+    if (ok && (ctx->has_wait_local || ctx->has_random_local || ctx->has_camera_local || ctx->has_camera_move_local || ctx->has_array_local || ctx->has_actor_local || ctx->has_actor_bounds_local || ctx->has_param_local) &&
         fprintf(source, "        VM_RESERVE %d\n",
-                ctx->has_actor_local ? 4 :
-                (ctx->has_camera_local ? 3 :
-                 (ctx->has_camera_move_local ? 2 : 1))) < 0) ok = 0;
+                ctx->has_actor_bounds_local ? 5 :
+                (ctx->has_actor_local ? 4 :
+                 (ctx->has_camera_local ? 3 :
+                  (ctx->has_camera_move_local ? 2 : 1)))) < 0) ok = 0;
     if (ok && ctx->current_loop &&
         fprintf(source, "UPDATE_LOOP_%s$:\n", ctx->current_symbol) < 0) ok = 0;
     if (ok && ctx->body.length &&
@@ -3324,6 +3334,20 @@ static int compile_actor_activate(ScContext *ctx,
                          activate ? "VM_ACTOR_ACTIVATE" : "VM_ACTOR_DEACTIVATE");
 }
 
+static int add_asset_dependency(ScContext *ctx, const char *symbol) {
+    for (size_t i = 0; i < ctx->asset_dependency_count; i++) {
+        if (strcmp(ctx->asset_dependencies[i].symbol, symbol) == 0) return 1;
+    }
+    if (ctx->asset_dependency_count >=
+        sizeof(ctx->asset_dependencies) / sizeof(ctx->asset_dependencies[0])) {
+        snprintf(ctx->error, sizeof(ctx->error), "A script references more than 64 asset symbols");
+        return 0;
+    }
+    snprintf(ctx->asset_dependencies[ctx->asset_dependency_count++].symbol,
+             sizeof(ctx->asset_dependencies[0].symbol), "%s", symbol);
+    return 1;
+}
+
 static int compile_actor_set_sprite(ScContext *ctx,
                                     const GbsScriptEvent *event) {
     int actor_index = 0;
@@ -3354,6 +3378,7 @@ static int compile_actor_set_sprite(ScContext *ctx,
         snprintf(ctx->error, sizeof(ctx->error), "Sprite sheet resource has an invalid GBVM symbol");
         return 0;
     }
+    if (!add_asset_dependency(ctx, symbol)) return 0;
     return buffer_append(&ctx->body,
         "        VM_ACTOR_SET_SPRITESHEET .LOCAL_TMP0_ACTOR, ___bank_%s, _%s\n",
         symbol, symbol);
@@ -3394,6 +3419,108 @@ static int read_argument_string_array(const GbsScriptEvent *event,
         *mask |= bits[j];
     }
     return 1;
+}
+
+
+static int compile_actor_get_frame(ScContext *ctx,
+                                   const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Actor frame destination variable is invalid");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+        "        VM_ACTOR_GET_ANIM_FRAME .LOCAL_TMP0_ACTOR\n"
+        "        VM_RPN\n"
+        "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
+        "            .R_REF_SET %s\n"
+        "            .R_STOP\n", variable);
+}
+
+static int compile_actor_set_bounds(ScContext *ctx,
+                                    const GbsScriptEvent *event) {
+    char fields[4][GBS_SCRIPT_MAX_PATH];
+    static const char *const keys[] = {"x", "x", "y", "y"};
+    static const int subtractions[] = {0, 1, 0, 1};
+    char width[GBS_SCRIPT_MAX_PATH], height[GBS_SCRIPT_MAX_PATH];
+    if (!args_pointer(fields[0], sizeof(fields[0]), event, "x") ||
+        !args_pointer(width, sizeof(width), event, "width") ||
+        !args_pointer(fields[2], sizeof(fields[2]), event, "y") ||
+        !args_pointer(height, sizeof(height), event, "height")) return 0;
+    const char *value_paths[] = {fields[0], NULL, fields[2], NULL};
+    char right_path[GBS_SCRIPT_MAX_PATH], bottom_path[GBS_SCRIPT_MAX_PATH];
+    /* Right/bottom are inclusive subpixel bounds. */
+    if (!args_pointer(right_path, sizeof(right_path), event, "x") ||
+        !args_pointer(bottom_path, sizeof(bottom_path), event, "y")) return 0;
+    ctx->has_actor_bounds_local = 1;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, value_paths[0], 0u) ||
+        !buffer_append(&ctx->body, "            .R_INT8 5\n            .R_OPERATOR .SHL\n            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 1)/\n") ||
+        !emit_script_value_rpn(ctx, event->document, right_path, 0u) ||
+        !emit_script_value_rpn(ctx, event->document, width, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 5\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_OPERATOR .ADD\n"
+            "            .R_INT8 1\n"
+            "            .R_OPERATOR .SUB\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 2)/\n")) return 0;
+    if (!emit_script_value_rpn(ctx, event->document, value_paths[2], 0u) ||
+        !buffer_append(&ctx->body, "            .R_INT8 5\n            .R_OPERATOR .SHL\n            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 3)/\n") ||
+        !emit_script_value_rpn(ctx, event->document, bottom_path, 0u) ||
+        !emit_script_value_rpn(ctx, event->document, height, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 5\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_OPERATOR .ADD\n"
+            "            .R_INT8 1\n"
+            "            .R_OPERATOR .SUB\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR_BOUNDS + 4)/\n"
+            "            .R_STOP\n")) return 0;
+    /* Use the selected actor as the destination for the newly calculated bounds. */
+    int actor_index = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
+    (void)keys;
+    (void)subtractions;
+    return buffer_append(&ctx->body,
+                         "        VM_ACTOR_SET_BOUNDS .LOCAL_TMP0_ACTOR_BOUNDS\n");
+}
+
+static int compile_actor_emote(ScContext *ctx,
+                               const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_string(event, "emoteId", id, sizeof(id))) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor emote event is malformed");
+        return 0;
+    }
+    const GbsResource *resource = NULL;
+    for (size_t i = 0; i < ctx->project->resource_count; i++) {
+        const GbsResource *candidate = &ctx->project->resources[i];
+        if ((strcmp(candidate->type, "emote") == 0 ||
+             strcmp(candidate->type, "emotes") == 0) &&
+            strcmp(candidate->id, id) == 0) {
+            resource = candidate;
+            break;
+        }
+    }
+    if (!resource) {
+        snprintf(ctx->error, sizeof(ctx->error), "Emote %s does not exist in this project", id);
+        return 0;
+    }
+    if (!gbs_json_read_string(resource->path, "symbol", symbol, sizeof(symbol)) ||
+        !safe_symbol(symbol) || !add_asset_dependency(ctx, symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Emote resource has an invalid GBVM symbol");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+        "        VM_ACTOR_EMOTE .LOCAL_TMP0_ACTOR, ___bank_%s, _%s\n",
+        symbol, symbol);
 }
 
 static int compile_actor_get_position(ScContext *ctx,
@@ -3761,6 +3888,13 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_actor_set_sprite(ctx, event);
     if (strcmp(event->command, "EVENT_ACTOR_GET_POSITION") == 0)
         return compile_actor_get_position(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_GET_FRAME") == 0 ||
+        strcmp(event->command, "EVENT_ACTOR_SET_FRAME_TO_VALUE") == 0)
+        return compile_actor_get_frame(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_COLLISION_BOX") == 0)
+        return compile_actor_set_bounds(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_EMOTE") == 0)
+        return compile_actor_emote(ctx, event);
     if (strcmp(event->command, "EVENT_ACTOR_GET_DIRECTION") == 0)
         return compile_actor_get_direction(ctx, event);
     if (strcmp(event->command, "EVENT_ACTOR_MOVE_CANCEL") == 0)
@@ -4273,6 +4407,8 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->has_random_local = 0;
         ctx->has_array_local = 0;
         ctx->has_actor_local = 0;
+        ctx->has_actor_bounds_local = 0;
+        ctx->asset_dependency_count = 0;
         ctx->has_param_local = 0;
         ctx->has_camera_local = 0;
         ctx->has_camera_dependency = 0;
