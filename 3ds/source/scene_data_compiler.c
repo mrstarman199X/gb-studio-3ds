@@ -15,11 +15,11 @@
 
 typedef struct {
     char symbol[SD_TEXT], background[SD_TEXT], player_sprite[SD_TEXT], type[24];
-    int width, height, left, right, top, bottom, has_init_script;
+    int width, height, left, right, top, bottom, has_init_script, has_player_hit_script;
 } SceneRecord;
 typedef struct {
     char sprite[SD_TEXT], collision[24], symbol[SD_TEXT];
-    int x, y, pixel_coords, direction, anim_speed, pinned, persistent, has_script;
+    int x, y, pixel_coords, direction, anim_speed, pinned, persistent, has_script, has_update_script;
     int bx, by, bw, bh;
     double move_speed;
     unsigned collision_flags;
@@ -80,8 +80,28 @@ static int sd_scene_record(const GbsProject *p,const char *root,const GbsResourc
     const char *types[]={"TOPDOWN","PLATFORM","ADVENTURE","SHMUP","POINTNCLICK","LOGO"};int valid_type=0;for(size_t i=0;i<6;i++)if(!strcmp(s->type,types[i]))valid_type=1;
     if(!ok||!valid_type){gbs_json_document_close(&d);sd_error(err,cap,"Scene has invalid dimensions, symbol, or type");return 0;}
     if(!strcmp(s->type,"LOGO")){s->width=20;s->height=18;}
-    const char *unsupported_scripts[]={"playerHit1Script","playerHit2Script","playerHit3Script"};
-    if(!sd_empty_scripts_at(&d,"",unsupported_scripts,3,s->symbol,err,cap)){gbs_json_document_close(&d);return 0;}
+    static const char *const hit_keys[] = {
+        "playerHit1Script", "playerHit2Script", "playerHit3Script"
+    };
+    s->has_player_hit_script = 0;
+    for (size_t i = 0; i < 3; i++) {
+        char hit_path[160];
+        size_t hit_count = 0;
+        if (!sd_join_pointer(hit_path, sizeof(hit_path), "", hit_keys[i])) {
+            gbs_json_document_close(&d);
+            sd_error(err, cap, "Scene player-hit script path is too long");
+            return 0;
+        }
+        GbsJsonValueType hit_type = gbs_json_document_value_type(&d, hit_path);
+        if (hit_type != GBS_JSON_INVALID && hit_type != GBS_JSON_NULL &&
+            (hit_type != GBS_JSON_ARRAY ||
+             !gbs_json_document_array_length(&d, hit_path, &hit_count))) {
+            gbs_json_document_close(&d);
+            sd_error(err, cap, "Scene player-hit script data is malformed");
+            return 0;
+        }
+        if (hit_count) s->has_player_hit_script = 1;
+    }
     size_t init_count=0;
     if(!gbs_json_document_array_length(&d,"/script",&init_count) &&
        gbs_json_document_value_type(&d,"/script")!=GBS_JSON_INVALID &&
@@ -98,8 +118,6 @@ static int sd_scene_record(const GbsProject *p,const char *root,const GbsResourc
 }
 static int sd_read_actor(const GbsProject *p,const GbsJsonDocument *d,
                          const char *base,ActorRecord *a,char *err,size_t cap){
-    const char *unsupported_scripts[]={"startScript","updateScript","hit1Script","hit2Script","hit3Script"};
-    if(!sd_empty_scripts_at(d,base,unsupported_scripts,5,"Actor",err,cap))return 0;
     char script_pointer[192];size_t script_count=0;
     if(!sd_join_pointer(script_pointer,sizeof(script_pointer),base,"script"))return 0;
     GbsJsonValueType script_type=gbs_json_document_value_type(d,script_pointer);
@@ -123,6 +141,34 @@ static int sd_read_actor(const GbsProject *p,const GbsJsonDocument *d,
     a->collision[0]='\0';
     if(sd_join_pointer(path,sizeof(path),base,"collisionGroup"))
         (void)gbs_json_document_read_string(d,path,a->collision,sizeof(a->collision));
+    /* GB Studio compiles update scripts separately and collision-group hit
+       scripts into the same parameter-dispatched interaction routine. */
+    size_t update_count = 0;
+    if (!sd_join_pointer(script_pointer, sizeof(script_pointer), base, "updateScript")) return 0;
+    GbsJsonValueType update_type = gbs_json_document_value_type(d, script_pointer);
+    if (update_type != GBS_JSON_INVALID && update_type != GBS_JSON_NULL &&
+        (update_type != GBS_JSON_ARRAY ||
+         !gbs_json_document_array_length(d, script_pointer, &update_count))) {
+        sd_error(err, cap, "Actor update script is malformed");
+        return 0;
+    }
+    a->has_update_script = update_count > 0;
+    if (a->collision[0]) {
+        static const char *const hit_keys[] = {"hit1Script", "hit2Script", "hit3Script"};
+        for (size_t i = 0; i < 3; i++) {
+            size_t hit_count = 0;
+            if (!sd_join_pointer(script_pointer, sizeof(script_pointer), base, hit_keys[i]))
+                return 0;
+            GbsJsonValueType hit_type = gbs_json_document_value_type(d, script_pointer);
+            if (hit_type != GBS_JSON_INVALID && hit_type != GBS_JSON_NULL &&
+                (hit_type != GBS_JSON_ARRAY ||
+                 !gbs_json_document_array_length(d, script_pointer, &hit_count))) {
+                sd_error(err, cap, "Actor collision hit script is malformed");
+                return 0;
+            }
+            if (hit_count) a->has_script = 1;
+        }
+    }
 #undef READ_STR
 #undef READ_INT
 #undef READ_BOOL
@@ -175,7 +221,6 @@ static int sd_read_trigger(const GbsJsonDocument *d,const char *base,
     GbsJsonValueType leave_type=gbs_json_document_value_type(d,path);
     if(leave_type!=GBS_JSON_INVALID&&leave_type!=GBS_JSON_NULL&&
        (leave_type!=GBS_JSON_ARRAY||!gbs_json_document_array_length(d,path,&leave_count))){sd_error(err,cap,"Trigger leave script is malformed");return 0;}
-    if(enter_count&&leave_count){sd_error(err,cap,"Trigger enter and leave scripts cannot share the native interact symbol yet");return 0;}
     t->has_script=(enter_count+leave_count)>0;
     if(!sd_join_pointer(path,sizeof(path),base,"symbol")||
        !gbs_json_document_read_string(d,path,t->symbol,sizeof(t->symbol))||
@@ -218,7 +263,7 @@ static int sd_write_actor_array(const char *root,const SceneRecord *scene,
     }
     FILE *f=fopen(tmp,"wb");if(!f){free(actors);sd_error(err,cap,"Could not create actor array source");return 0;}
     fprintf(f,"#pragma bank 255\n\n#include \"gbs_types.h\"\n");
-    for(size_t i=0;i<count;i++){fprintf(f,"#include \"data/%s.h\"\n",actors[i].sprite);if(actors[i].has_script)fprintf(f,"#include \"data/%s_interact.h\"\n",actors[i].symbol);}
+    for(size_t i=0;i<count;i++){fprintf(f,"#include \"data/%s.h\"\n",actors[i].sprite);if(actors[i].has_script)fprintf(f,"#include \"data/%s_interact.h\"\n",actors[i].symbol);if(actors[i].has_update_script)fprintf(f,"#include \"data/%s_update.h\"\n",actors[i].symbol);}
     fprintf(f,"\nBANKREF(%s)\nconst struct actor_t %s[] = {\n",symbol,symbol);
     for(size_t i=0;i<count;i++){
         const ActorRecord *a=&actors[i];int factor=a->pixel_coords?1:8;
@@ -235,6 +280,7 @@ static int sd_write_actor_array(const char *root,const SceneRecord *scene,
         if(a->collision_flags&(1u<<4))fputs(" | COLLISION_GROUP_FLAG_SOLID",f);
         if(a->collision_flags&(1u<<5))fputs(" | COLLISION_GROUP_FLAG_PLATFORM",f);
         if(a->has_script)fprintf(f,", .script = TO_FAR_PTR_T(%s_interact)",a->symbol);
+        if(a->has_update_script)fprintf(f,", .script_update = TO_FAR_PTR_T(%s_update)",a->symbol);
         fputs(", .reserve_tiles = 0 },\n",f);
     }
     fputs("};\n",f);int ok=!ferror(f);if(fclose(f)!=0)ok=0;free(actors);
@@ -276,6 +322,7 @@ static int sd_write_scene(const char *root,const SceneRecord *s,size_t actors,si
     FILE *f=fopen(tmp,"wb");if(!f){sd_error(err,cap,"Could not create scene descriptor source");return 0;}
     fprintf(f,"#pragma bank 255\n\n#include \"gbs_types.h\"\n#include \"data/%s.h\"\n#include \"data/%s_collisions.h\"\n#include \"data/scene_palette_map.h\"\n",s->background,s->symbol);
     if(s->has_init_script)fprintf(f,"#include \"data/%s_init.h\"\n",s->symbol);
+    if(s->has_player_hit_script)fprintf(f,"#include \"data/%s_p_hit1.h\"\n",s->symbol);
     if(actors)fprintf(f,"#include \"data/%s.h\"\n",as);if(triggers)fprintf(f,"#include \"data/%s.h\"\n",ts);fprintf(f,"#include \"data/%s.h\"\n\nBANKREF(%s)\n\n",s->player_sprite,s->symbol);
     fprintf(f,"const struct scene_t %s = {\n    .width = %d, .height = %d, .type = SCENE_TYPE_%s,\n",s->symbol,s->width,s->height,s->type);
     fprintf(f,"    .background = TO_FAR_PTR_T(%s), .collisions = TO_FAR_PTR_T(%s_collisions),\n",s->background,s->symbol);
@@ -285,6 +332,7 @@ static int sd_write_scene(const char *root,const SceneRecord *s,size_t actors,si
     fprintf(f,"    .n_actors = %lu, .n_triggers = %lu, .n_sprites = 0, .n_projectiles = 0,\n",(unsigned long)actors,(unsigned long)triggers);
     if(actors)fprintf(f,"    .actors = TO_FAR_PTR_T(%s),\n",as);if(triggers)fprintf(f,"    .triggers = TO_FAR_PTR_T(%s),\n",ts);
     if(s->has_init_script)fprintf(f,"    .script_init = TO_FAR_PTR_T(%s_init),\n",s->symbol);
+    if(s->has_player_hit_script)fprintf(f,"    .script_p_hit1 = TO_FAR_PTR_T(%s_p_hit1),\n",s->symbol);
     fputs("};\n",f);int ok=!ferror(f);if(fclose(f)!=0)ok=0;if(!ok||rename(tmp,path)!=0){remove(tmp);sd_error(err,cap,"Could not finish scene descriptor source");return 0;}return 1;
 }
 
