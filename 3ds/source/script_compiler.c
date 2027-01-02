@@ -2022,6 +2022,8 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
         strcmp(event->command, "EVENT_DEC_VALUE") == 0 ||
         strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
         strcmp(event->command, "EVENT_SET_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_IF_TRUE") == 0 ||
+        strcmp(event->command, "EVENT_IF_FALSE") == 0 ||
         strcmp(event->command, "EVENT_ADD_FLAGS") == 0 ||
         strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0 ||
         strcmp(event->command, "EVENT_SET_FLAGS") == 0) {
