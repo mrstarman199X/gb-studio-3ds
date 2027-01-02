@@ -46,6 +46,14 @@ typedef struct {
 } ScEmittedSymbol;
 
 typedef struct {
+    unsigned parent_depth;
+    size_t parent_ordinal;
+    char true_label[SC_TEXT_CAP];
+    char end_label[SC_TEXT_CAP];
+    int false_branch_started;
+} ScConditionalFrame;
+
+typedef struct {
     char build_root[SC_PATH_CAP];
     char current_key[SC_PATH_CAP];
     char current_symbol[SC_TEXT_CAP];
@@ -71,6 +79,8 @@ typedef struct {
     ScSoundDependency sound_dependencies[64];
     size_t sound_dependency_count;
     ScEmittedSymbol *emitted_symbols;
+    ScConditionalFrame conditional_stack[GBS_SCRIPT_MAX_DEPTH + 1];
+    size_t conditional_depth;
     size_t emitted_symbol_count;
     size_t emitted_symbol_capacity;
     size_t compiled_count;
@@ -1619,15 +1629,80 @@ static int compile_variables_reset(ScContext *ctx) {
                          "        VM_MEMSET 0, 0, MAX_GLOBAL_VARS\n");
 }
 
+static int close_conditional_frame(ScContext *ctx) {
+    if (!ctx->conditional_depth) return 1;
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (!frame->false_branch_started) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\\n"
+            "%s$:\\n", frame->end_label, frame->true_label)) return 0;
+    }
+    if (!buffer_append(&ctx->body, "%s$:\\n", frame->end_label)) return 0;
+    ctx->conditional_depth--;
+    return 1;
+}
+
+static int prepare_conditional_child(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    while (ctx->conditional_depth &&
+           ctx->conditional_stack[ctx->conditional_depth - 1u].parent_depth >= event->depth) {
+        if (!close_conditional_frame(ctx)) return 0;
+    }
+    if (!ctx->conditional_depth) return 1;
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth - 1u];
+    if (event->depth != frame->parent_depth + 1u) return 1;
+    if (strcmp(event->branch, "false") == 0 && !frame->false_branch_started) {
+        if (!buffer_append(&ctx->body,
+            "        VM_JUMP %s$\\n"
+            "%s$:\\n", frame->end_label, frame->true_label)) return 0;
+        frame->false_branch_started = 1;
+    }
+    return 1;
+}
+
+static int compile_if_variable(ScContext *ctx, const GbsScriptEvent *event,
+                               int invert) {
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Conditional event has an invalid variable");
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    frame->parent_ordinal = event->ordinal;
+    if (snprintf(frame->true_label, sizeof(frame->true_label),
+                 "IF_TRUE_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label),
+                 "IF_END_%lu", (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, 0, %s$, 0\\n",
+                         invert ? ".EQ" : ".NE", variable, frame->true_label);
+}
+
+static int finish_conditionals(ScContext *ctx) {
+    while (ctx->conditional_depth) {
+        if (!close_conditional_frame(ctx)) return 0;
+    }
+    return 1;
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
 
-    if (event->depth != 0 || event->branch[0]) {
-        snprintf(ctx->error, sizeof(ctx->error),
-                 "Nested GB Studio script branches require the unported conditional/loop compiler");
-        return 0;
-    }
+    if (strcmp(event->command, "EVENT_IF_TRUE") == 0)
+        return compile_if_variable(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_IF_FALSE") == 0)
+        return compile_if_variable(ctx, event, 1);
 
     if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
         char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
@@ -2018,6 +2093,11 @@ static int script_event_bridge(const GbsScriptSource *source,
         }
     }
 
+    if (!prepare_conditional_child(ctx, event)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Could not close GB Studio conditional branch");
+        return 0;
+    }
+
     if (!event->commented && strcmp(event->command, "EVENT_FADE_IN") == 0 &&
         (is_scene_init || ctx->current_scene_auto_fade))
         ctx->current_scene_manual_fade = 1;
@@ -2100,6 +2180,10 @@ int gbs_compile_project_scripts(const char *project_root,
 
     GbsProjectScriptWalkStats stats;
     int walk_ok = gbs_project_script_walk(project, script_event_bridge, &context, &stats);
+    if (walk_ok && !finish_conditionals(&context)) {
+        snprintf(context.error, sizeof(context.error), "Could not finish nested GB Studio conditional branches");
+        walk_ok = 0;
+    }
     int output_ok = walk_ok && output_script(&context);
     int scene_init_ok = output_ok && compile_empty_scene_initializers(project, &context);
     int globals_ok = scene_init_ok && write_global_tables(&context);
