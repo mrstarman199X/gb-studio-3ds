@@ -1557,6 +1557,33 @@ static int compile_variable_flags(ScContext *ctx, const GbsScriptEvent *event,
         "        VM_RPN\n",variable,mask,variable);
 }
 
+static int reserve_all_global_variables(ScContext *ctx) {
+    for (size_t i = 0; i < ctx->variable_count; i++) {
+        ScVariable *variable = &ctx->variables[i];
+        /* Entity-local variables are stored in per-entity memory, not the
+           global variable block cleared by EVENT_RESET_VARIABLES. */
+        if (strstr(variable->id, "__L") != NULL || variable->used) continue;
+        size_t allocation = variable->length ? variable->length : 1u;
+        if (allocation > 256u || ctx->next_variable_offset > 256u - allocation) {
+            snprintf(ctx->error, sizeof(ctx->error),
+                     "Project global variables exceed GB Studio's 256-byte global variable area");
+            return 0;
+        }
+        variable->used = 1;
+        variable->offset = ctx->next_variable_offset;
+        ctx->next_variable_offset += allocation;
+    }
+    return 1;
+}
+
+static int compile_variables_reset(ScContext *ctx) {
+    if (!reserve_all_global_variables(ctx)) return 0;
+    /* GB Studio clears the complete global variable block, including unused
+       gaps and arrays, rather than issuing one assignment per variable. */
+    return buffer_append(&ctx->body,
+                         "        VM_MEMSET 0, 0, MAX_GLOBAL_VARS\\n");
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
@@ -1665,6 +1692,9 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return emit_variable_increment(ctx, symbol,
                strcmp(event->command, "EVENT_DEC_VALUE") == 0);
     }
+
+    if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
+        return compile_variables_reset(ctx);
 
     if (strcmp(event->command, "EVENT_VARIABLE_MATH") == 0)
         return compile_variable_math(ctx, event);
@@ -1825,6 +1855,9 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
 
     char id[GBS_MODEL_TEXT_CAP] = "";
     char symbol[SC_TEXT_CAP] = "";
+    if (strcmp(event->command, "EVENT_RESET_VARIABLES") == 0)
+        return reserve_all_global_variables(ctx);
+
     if (strcmp(event->command, "EVENT_SET_VALUE") == 0) {
         if (!read_argument_string(event, "variable", id, sizeof(id)))
             return 1;
