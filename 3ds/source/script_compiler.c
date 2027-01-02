@@ -1684,6 +1684,54 @@ static int prepare_conditional_child(ScContext *ctx,
     return 1;
 }
 
+static int compile_if_value(ScContext *ctx, const GbsScriptEvent *event) {
+    char id[GBS_MODEL_TEXT_CAP] = "", variable[SC_TEXT_CAP] = "";
+    char operation[16] = "==", pointer[GBS_SCRIPT_MAX_PATH];
+    double comparator = 0.0;
+    if (!read_argument_string(event, "variable", id, sizeof(id)) ||
+        !resolve_variable(ctx, id, variable, sizeof(variable)) ||
+        !args_pointer(pointer, sizeof(pointer), event, "operator") ||
+        !gbs_json_document_read_string(event->document, pointer, operation, sizeof(operation))) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable comparison event is malformed");
+        return 0;
+    }
+    if (!args_pointer(pointer, sizeof(pointer), event, "comparator") ||
+        !gbs_json_document_read_number(event->document, pointer, &comparator) ||
+        floor(comparator) != comparator || comparator < -32768 || comparator > 32767) {
+        snprintf(ctx->error, sizeof(ctx->error), "Variable comparison value must be an integer from -32768 to 32767");
+        return 0;
+    }
+    const char *op = NULL;
+    if (!strcmp(operation, "==")) op = ".EQ";
+    else if (!strcmp(operation, "!=")) op = ".NE";
+    else if (!strcmp(operation, "<")) op = ".LT";
+    else if (!strcmp(operation, ">")) op = ".GT";
+    else if (!strcmp(operation, "<=")) op = ".LTE";
+    else if (!strcmp(operation, ">=")) op = ".GTE";
+    if (!op) {
+        snprintf(ctx->error, sizeof(ctx->error), "Unsupported variable comparison operator '%s'", operation);
+        return 0;
+    }
+    if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional nesting exceeds the GB Studio script limit");
+        return 0;
+    }
+    ScConditionalFrame *frame = &ctx->conditional_stack[ctx->conditional_depth++];
+    memset(frame, 0, sizeof(*frame));
+    frame->parent_depth = event->depth;
+    if (snprintf(frame->true_label, sizeof(frame->true_label), "IF_TRUE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->true_label) ||
+        snprintf(frame->false_label, sizeof(frame->false_label), "IF_FALSE_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->false_label) ||
+        snprintf(frame->end_label, sizeof(frame->end_label), "IF_END_%lu",
+                 (unsigned long)event->ordinal) >= (int)sizeof(frame->end_label)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Conditional label is too long");
+        return 0;
+    }
+    return buffer_append(&ctx->body, "        VM_IF_CONST %s, %s, %.0f, %s$, 0\n",
+                         op, variable, comparator, frame->true_label);
+}
+
 static int compile_event_loop(ScContext *ctx,
                                   const GbsScriptEvent *event) {
     if (ctx->conditional_depth >= GBS_SCRIPT_MAX_DEPTH) {
@@ -1749,6 +1797,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_if_variable(ctx, event, 0);
     if (strcmp(event->command, "EVENT_IF_FALSE") == 0)
         return compile_if_variable(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_IF_VALUE") == 0)
+        return compile_if_value(ctx, event);
 
     if (strcmp(event->command, "INTERNAL_SET_SPRITE_MODE") == 0) {
         char pointer[GBS_SCRIPT_MAX_PATH], mode[16] = "";
@@ -2052,6 +2102,7 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
         strcmp(event->command, "EVENT_SET_FALSE") == 0 ||
         strcmp(event->command, "EVENT_IF_TRUE") == 0 ||
         strcmp(event->command, "EVENT_IF_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_IF_VALUE") == 0 ||
         strcmp(event->command, "EVENT_ADD_FLAGS") == 0 ||
         strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0 ||
         strcmp(event->command, "EVENT_SET_FLAGS") == 0) {
