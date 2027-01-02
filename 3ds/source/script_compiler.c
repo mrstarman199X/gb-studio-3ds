@@ -2735,6 +2735,236 @@ static int finish_conditionals(ScContext *ctx) {
     return 1;
 }
 
+
+static int resolve_script_actor(ScContext *ctx, const GbsScriptEvent *event,
+                                const char *actor_id, int *actor_index) {
+    if (!actor_id || !actor_id[0] || strcmp(actor_id, "$player$") == 0) {
+        *actor_index = 0;
+        return 1;
+    }
+    if (strcmp(actor_id, "$self$") == 0) {
+        *actor_index = strcmp(ctx->current_source.owner_type, "actor") == 0
+            ? (int)ctx->current_source.entity_index + 1 : 0;
+        if (*actor_index < 0 || *actor_index > 255) {
+            snprintf(ctx->error, sizeof(ctx->error), "Current actor index is outside the GBVM range");
+            return 0;
+        }
+        return 1;
+    }
+    char pointer[GBS_SCRIPT_MAX_PATH], child[GBS_SCRIPT_MAX_PATH];
+    size_t count = 0;
+    if (!gbs_json_document_array_length(event->document, "/actors", &count)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor reference cannot be resolved outside a scene actor list");
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        if (!append_index(pointer, sizeof(pointer), "/actors", i) ||
+            !append_pointer(child, sizeof(child), pointer, "id")) return 0;
+        if (gbs_json_document_read_string(event->document, child, id, sizeof(id)) &&
+            strcmp(id, actor_id) == 0) {
+            if (i >= 255u) {
+                snprintf(ctx->error, sizeof(ctx->error), "Actor index exceeds GB Studio's runtime limit");
+                return 0;
+            }
+            *actor_index = (int)i + 1;
+            return 1;
+        }
+    }
+    snprintf(ctx->error, sizeof(ctx->error), "Actor ID %s does not exist in the containing scene", actor_id);
+    return 0;
+}
+
+static int prepare_actor_reference(ScContext *ctx, const GbsScriptEvent *event,
+                                   int *actor_index) {
+    char actor_id[GBS_MODEL_TEXT_CAP] = "";
+    if (!read_argument_string(event, "actorId", actor_id, sizeof(actor_id)) ||
+        !resolve_script_actor(ctx, event, actor_id, actor_index)) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Actor event has an invalid actor reference");
+        return 0;
+    }
+    ctx->has_actor_local = 1;
+    return buffer_append(&ctx->body,
+                         "        VM_SET_CONST .LOCAL_TMP0_ACTOR, %d\n",
+                         *actor_index);
+}
+
+static int compile_actor_set_position(ScContext *ctx,
+                                      const GbsScriptEvent *event,
+                                      int relative) {
+    int actor_index = 0;
+    char units[16] = "tiles", x_pointer[GBS_SCRIPT_MAX_PATH];
+    char y_pointer[GBS_SCRIPT_MAX_PATH];
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !args_pointer(x_pointer, sizeof(x_pointer), event, "x") ||
+        !args_pointer(y_pointer, sizeof(y_pointer), event, "y")) return 0;
+    (void)read_argument_string(event, "units", units, sizeof(units));
+    int shift = strcmp(units, "pixels") == 0 ? 5 : 8;
+    if (strcmp(units, "pixels") != 0 && strcmp(units, "tiles") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor position units must be tiles or pixels");
+        return 0;
+    }
+    if (relative &&
+        !buffer_append(&ctx->body, "        VM_ACTOR_GET_POS .LOCAL_TMP0_ACTOR\n"))
+        return 0;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n")) return 0;
+    if (relative && !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 1)/\n"))
+        return 0;
+    if (!emit_script_value_rpn(ctx, event->document, x_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 %d\n"
+            "            .R_OPERATOR .SHL\n", shift)) return 0;
+    if (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) return 0;
+    if (!buffer_append(&ctx->body, "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n"))
+        return 0;
+    if (relative && !buffer_append(&ctx->body, "            .R_REF ^/(.LOCAL_TMP0_ACTOR + 2)/\n"))
+        return 0;
+    if (!emit_script_value_rpn(ctx, event->document, y_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 %d\n"
+            "            .R_OPERATOR .SHL\n", shift)) return 0;
+    if (relative && !buffer_append(&ctx->body, "            .R_OPERATOR .ADD\n")) return 0;
+    if (!buffer_append(&ctx->body,
+        "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
+        "            .R_STOP\n"
+        "        VM_ACTOR_SET_POS .LOCAL_TMP0_ACTOR\n")) return 0;
+    return 1;
+}
+
+static int compile_actor_set_direction(ScContext *ctx,
+                                       const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char value_pointer[GBS_SCRIPT_MAX_PATH], type_pointer[GBS_SCRIPT_MAX_PATH];
+    char type[24] = "", direction[16] = "down";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !args_pointer(value_pointer, sizeof(value_pointer), event, "direction") ||
+        !append_pointer(type_pointer, sizeof(type_pointer), value_pointer, "type") ||
+        !gbs_json_document_read_string(event->document, type_pointer, type, sizeof(type))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Actor direction event is malformed");
+        return 0;
+    }
+    if (strcmp(type, "direction") == 0) {
+        char value_pointer2[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(value_pointer2, sizeof(value_pointer2), value_pointer, "value") ||
+            !gbs_json_document_read_string(event->document, value_pointer2, direction, sizeof(direction))) return 0;
+        const char *op = !strcmp(direction, "left") ? ".DIR_LEFT" :
+                         !strcmp(direction, "right") ? ".DIR_RIGHT" :
+                         !strcmp(direction, "up") ? ".DIR_UP" :
+                         !strcmp(direction, "down") ? ".DIR_DOWN" : NULL;
+        if (!op) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unknown actor direction '%s'", direction);
+            return 0;
+        }
+        return buffer_append(&ctx->body, "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, %s\n", op);
+    }
+    if (strcmp(type, "number") == 0) {
+        double value = 0;
+        char value_pointer2[GBS_SCRIPT_MAX_PATH];
+        if (!append_pointer(value_pointer2, sizeof(value_pointer2), value_pointer, "value") ||
+            !gbs_json_document_read_number(event->document, value_pointer2, &value) ||
+            floor(value) != value || value < 0 || value > 3) {
+            snprintf(ctx->error, sizeof(ctx->error), "Actor direction numeric value must be 0-3");
+            return 0;
+        }
+        static const char *const dirs[] = {".DIR_DOWN", ".DIR_LEFT", ".DIR_RIGHT", ".DIR_UP"};
+        return buffer_append(&ctx->body, "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, %s\n",
+                             dirs[(int)value]);
+    }
+    static const char *const labels[] = {
+        "ACTOR_DIR_LEFT", "ACTOR_DIR_RIGHT", "ACTOR_DIR_UP", "ACTOR_DIR_END"
+    };
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, value_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
+            "            .R_STOP\n"
+            "        VM_IF_CONST .EQ, ^/(.LOCAL_TMP0_ACTOR + 1)/, .DIR_LEFT, %s_%lu$, 0\n"
+            "        VM_IF_CONST .EQ, ^/(.LOCAL_TMP0_ACTOR + 1)/, .DIR_RIGHT, %s_%lu$, 0\n"
+            "        VM_IF_CONST .EQ, ^/(.LOCAL_TMP0_ACTOR + 1)/, .DIR_UP, %s_%lu$, 0\n"
+            "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, .DIR_DOWN\n"
+            "        VM_JUMP %s_%lu$\n"
+            "%s_%lu$:\n"
+            "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, .DIR_LEFT\n"
+            "        VM_JUMP %s_%lu$\n"
+            "%s_%lu$:\n"
+            "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, .DIR_RIGHT\n"
+            "        VM_JUMP %s_%lu$\n"
+            "%s_%lu$:\n"
+            "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, .DIR_UP\n"
+            "%s_%lu$:\n",
+            labels[0], (unsigned long)event->ordinal,
+            labels[1], (unsigned long)event->ordinal,
+            labels[2], (unsigned long)event->ordinal,
+            labels[3], (unsigned long)event->ordinal,
+            labels[0], (unsigned long)event->ordinal,
+            labels[3], (unsigned long)event->ordinal,
+            labels[1], (unsigned long)event->ordinal,
+            labels[3], (unsigned long)event->ordinal,
+            labels[2], (unsigned long)event->ordinal,
+            labels[3], (unsigned long)event->ordinal)) return 0;
+    return 1;
+}
+
+static int compile_actor_set_frame(ScContext *ctx,
+                                   const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char frame_pointer[GBS_SCRIPT_MAX_PATH];
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !args_pointer(frame_pointer, sizeof(frame_pointer), event, "frame") ||
+        !buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, frame_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n"
+            "            .R_STOP\n"
+            "        VM_ACTOR_SET_ANIM_FRAME .LOCAL_TMP0_ACTOR\n")) return 0;
+    return 1;
+}
+
+static int compile_actor_activate(ScContext *ctx,
+                                  const GbsScriptEvent *event, int activate) {
+    int actor_index = 0;
+    if (!prepare_actor_reference(ctx, event, &actor_index)) return 0;
+    return buffer_append(&ctx->body, "        %s .LOCAL_TMP0_ACTOR\n",
+                         activate ? "VM_ACTOR_ACTIVATE" : "VM_ACTOR_DEACTIVATE");
+}
+
+static int compile_actor_set_sprite(ScContext *ctx,
+                                    const GbsScriptEvent *event) {
+    int actor_index = 0;
+    char sprite_id[GBS_MODEL_TEXT_CAP] = "";
+    if (!prepare_actor_reference(ctx, event, &actor_index) ||
+        !read_argument_string(event, "spriteSheetId", sprite_id, sizeof(sprite_id))) {
+        snprintf(ctx->error, sizeof(ctx->error), "Actor sprite change is missing its sprite sheet ID");
+        return 0;
+    }
+    const GbsResource *sprite = NULL;
+    for (size_t i = 0; i < ctx->project->resource_count; i++) {
+        if (strcmp(ctx->project->resources[i].type, "sprite") == 0 &&
+            strcmp(ctx->project->resources[i].id, sprite_id) == 0) {
+            sprite = &ctx->project->resources[i];
+            break;
+        }
+    }
+    if (!sprite) {
+        snprintf(ctx->error, sizeof(ctx->error), "Sprite sheet %s does not exist in the project", sprite_id);
+        return 0;
+    }
+    GbsJsonDocument document;
+    char symbol[SC_TEXT_CAP] = "";
+    int valid = gbs_json_document_open(&document, sprite->path) &&
+                gbs_json_document_read_string(&document, "/symbol", symbol, sizeof(symbol));
+    if (valid) gbs_json_document_close(&document);
+    if (!valid || !safe_symbol(symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Sprite sheet resource has an invalid GBVM symbol");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+        "        VM_ACTOR_SET_SPRITESHEET .LOCAL_TMP0_ACTOR, ___bank_%s, _%s\n",
+        symbol, symbol);
+}
+
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
     if (event->commented || strcmp(event->command, "EVENT_END") == 0 ||
         strcmp(event->command, "EVENT_COMMENT") == 0) return 1;
@@ -2763,6 +2993,20 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0 ||
         strcmp(event->command, "EVENT_OVERLAY_MOVE_TO") == 0)
         return compile_overlay_event(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_POSITION") == 0)
+        return compile_actor_set_position(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_POSITION_RELATIVE") == 0)
+        return compile_actor_set_position(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_DIRECTION") == 0)
+        return compile_actor_set_direction(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_FRAME") == 0)
+        return compile_actor_set_frame(ctx, event);
+    if (strcmp(event->command, "EVENT_ACTOR_ACTIVATE") == 0)
+        return compile_actor_activate(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_ACTOR_DEACTIVATE") == 0)
+        return compile_actor_activate(ctx, event, 0);
+    if (strcmp(event->command, "EVENT_ACTOR_SET_SPRITE") == 0)
+        return compile_actor_set_sprite(ctx, event);
     if (strcmp(event->command, "EVENT_TEXT_SET_ANIMATION_SPEED") == 0)
         return compile_text_animation_speed(ctx, event);
     if (strcmp(event->command, "EVENT_AWAIT_INPUT") == 0)
