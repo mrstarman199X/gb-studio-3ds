@@ -35,7 +35,7 @@ static int save_text(EntityView *e,const char *key,const char *value) {
 static int save_number(EntityView *e,const char *key,int value) {
     return gbs_json_write_integer(e->resource->path,key,value);
 }
-static void draw_entity_editor(const EntityView *e, const char *type,
+static void draw_entity_editor(const EntityView *e,
                                  int actor, size_t selected, size_t total,
                                  int field, int field_count,
                                  const char *message, PrintConsole *top,
@@ -74,7 +74,7 @@ void run_entity_editor(const char *project_path,const char *type,
     const char *message="Edits are written directly to the original .gbsres file.";
     int actor=strcmp(type,"actor")==0;
     int field_count=actor?5:5;
-    draw_entity_editor(&e,type,actor,selected,total,field,field_count,
+    draw_entity_editor(&e,actor,selected,total,field,field_count,
                        message,top,bottom);
     while(aptMainLoop()) {
         hidScanInput();
