@@ -69,8 +69,8 @@ static int scan_projects(void) {
             continue;
         }
 
-        snprintf(project_file, sizeof(project_file), "%s/%s.gbsproj",
-                 folder_path, entry->d_name);
+        snprintf(project_file, sizeof(project_file), "%s/project.gbsproj",
+                 folder_path);
         if (stat(project_file, &info) != 0 || !S_ISREG(info.st_mode)) {
             continue;
         }
@@ -329,13 +329,10 @@ static void create_project_from_template(void) {
 
     char metadata_path[PROJECT_PATH_LENGTH];
     char metadata_temp_path[PROJECT_PATH_LENGTH];
-    char final_project_file[PROJECT_PATH_LENGTH];
     snprintf(metadata_path, sizeof(metadata_path), "%s/project.gbsproj",
              temporary);
     snprintf(metadata_temp_path, sizeof(metadata_temp_path),
              "%s/project.gbsproj.tmp", temporary);
-    snprintf(final_project_file, sizeof(final_project_file), "%s/%s.gbsproj",
-             temporary, name);
 
     FILE *template_file = fopen(metadata_path, "rb");
     if (!template_file) {
@@ -373,7 +370,6 @@ static void create_project_from_template(void) {
     if (fclose(metadata) != 0) metadata_ok = 0;
 
     if (!metadata_ok || rename(metadata_temp_path, metadata_path) != 0 ||
-        rename(metadata_path, final_project_file) != 0 ||
         rename(temporary, destination) != 0) {
         remove_tree(temporary);
         browser_message = "Could not finish creating the project.";
@@ -527,7 +523,7 @@ void run_project_browser_mode(PrintConsole *top_console,
                 printf("\x1b[7;1HSelected:");
                 printf("\x1b[8;1H%s", selected->folder);
                 printf("\x1b[10;1HProject file:");
-                printf("\x1b[11;1H%s.gbsproj", selected->folder);
+                printf("\x1b[11;1Hproject.gbsproj");
             } else {
                 printf("\x1b[7;1HNo projects found.");
                 printf("\x1b[9;1HCreate or copy a GB Studio project folder");
