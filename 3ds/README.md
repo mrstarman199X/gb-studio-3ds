@@ -47,7 +47,7 @@ See [ROM_COMPILER_PORT.md](ROM_COMPILER_PORT.md) for the original build pipeline
 
 ## Verification and remaining work
 
-GitHub Actions has successfully cross-compiled the `.3dsx`, `.elf`, and `.smdh` artifacts with the devkitPro 3DS toolchain. This confirms the native target builds; it does **not** substitute for runtime testing on physical Old 3DS hardware, which has not yet been performed.
+The workflow is configured to cross-compile the `.3dsx`, `.elf`, and `.smdh` artifacts with the devkitPro 3DS toolchain. A successful run for the current source revision is required before treating those artifacts as verified; physical Old 3DS runtime testing is also still required.
 
 ## Not connected yet
 
