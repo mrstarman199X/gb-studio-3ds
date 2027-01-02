@@ -1343,6 +1343,51 @@ static int emit_script_value_rpn(ScContext *ctx,
             !resolve_constant_value(ctx, id, &value)) return 0;
         return buffer_append(&ctx->body, "            .R_INT16 %d\n", value);
     }
+    if (strcmp(value_type, "direction") == 0) {
+        char direction[16] = "down";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, direction, sizeof(direction))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Direction ScriptValue is malformed");
+            return 0;
+        }
+        const char *dir = ".DIR_DOWN";
+        if (!strcmp(direction, "left")) dir = ".DIR_LEFT";
+        else if (!strcmp(direction, "right")) dir = ".DIR_RIGHT";
+        else if (!strcmp(direction, "up")) dir = ".DIR_UP";
+        else if (strcmp(direction, "down") != 0) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unknown direction ScriptValue '%s'", direction);
+            return 0;
+        }
+        return buffer_append(&ctx->body, "            .R_INT16 %s\n", dir);
+    }
+    if (strcmp(value_type, "indirect") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)) ||
+            !resolve_variable(ctx, id, symbol, sizeof(symbol))) {
+            if (!ctx->error[0])
+                snprintf(ctx->error, sizeof(ctx->error), "Indirect ScriptValue reference is invalid");
+            return 0;
+        }
+        return buffer_append(&ctx->body, "            .R_REF_IND %s\n", symbol);
+    }
+    if (strcmp(value_type, "len") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !append_pointer(value_path, sizeof(value_path), value_path, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Array length ScriptValue is malformed");
+            return 0;
+        }
+        for (size_t i = 0; i < ctx->variable_count; i++) {
+            if (strcmp(ctx->variables[i].id, id) == 0 && ctx->variables[i].is_array) {
+                return buffer_append(&ctx->body, "            .R_INT16 %lu\n",
+                                     (unsigned long)ctx->variables[i].length);
+            }
+        }
+        snprintf(ctx->error, sizeof(ctx->error), "Array length ScriptValue refers to an unknown or non-array variable");
+        return 0;
+    }
 
     const char *unary_operator = NULL;
     if (strcmp(value_type, "not") == 0) unary_operator = ".NOT";
@@ -2874,6 +2919,13 @@ static int discover_script_value_variables(ScContext *ctx,
         return 1;
 
     if (strcmp(type, "variable") == 0) {
+        char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+        if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
+            !gbs_json_document_read_string(document, value_path, id, sizeof(id)))
+            return 1;
+        return resolve_variable(ctx, id, symbol, sizeof(symbol));
+    }
+    if (strcmp(type, "indirect") == 0) {
         char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
         if (!append_pointer(value_path, sizeof(value_path), pointer, "value") ||
             !gbs_json_document_read_string(document, value_path, id, sizeof(id)))
