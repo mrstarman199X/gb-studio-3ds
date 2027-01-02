@@ -2272,13 +2272,6 @@ static int compile_text_dialogue(ScContext *ctx, const GbsScriptEvent *event) {
     int x = text_x;
     int width = (show_frame ? 19 : 20) - text_x;
     int modal = strcmp(close_when, "notModal") != 0;
-    int wait_mask = 0x0001 | 0x0002;
-    if (strcmp(close_when, "key") == 0) {
-        if (strcmp(close_button, "a") == 0) wait_mask |= 0x0004;
-        else if (strcmp(close_button, "b") == 0) wait_mask |= 0x0008;
-        else wait_mask |= 0x000C;
-    }
-
     char text_prefix[64] = "";
     if (text_x != 1 || text_y != 1) {
         int prefix_length = snprintf(text_prefix, sizeof(text_prefix),
