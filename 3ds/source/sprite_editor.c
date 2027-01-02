@@ -278,11 +278,15 @@ void run_sprite_editor(const char *project_path,
     bool preview_mode = false;
     const char *message = "Draw each frame; SELECT adds up to four frames.";
     char saved_path[384] = "";
+    draw_editor(top_console, bottom_console, pixels, current_frame,
+                frame_count, cursor_x, cursor_y, selected_color,
+                preview_mode, message);
 
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown();
         u32 held = hidKeysHeld();
+        int redraw = down != 0 || (held & KEY_TOUCH) != 0;
         if (down & KEY_B) break;
 
         if (down & KEY_SELECT) {
@@ -360,6 +364,7 @@ void run_sprite_editor(const char *project_path,
             if (++preview_ticks >= 12) {
                 preview_ticks = 0;
                 current_frame = (current_frame + 1) % frame_count;
+                redraw = 1;
             }
         }
 
@@ -371,9 +376,11 @@ void run_sprite_editor(const char *project_path,
             else message = "Save cancelled.";
         }
 
-        draw_editor(top_console, bottom_console, pixels, current_frame,
-                    frame_count, cursor_x, cursor_y, selected_color,
-                    preview_mode, message);
+        if (redraw) {
+            draw_editor(top_console, bottom_console, pixels, current_frame,
+                        frame_count, cursor_x, cursor_y, selected_color,
+                        preview_mode, message);
+        }
         gspWaitForVBlank();
     }
 }
