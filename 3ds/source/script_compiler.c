@@ -86,6 +86,8 @@ typedef struct {
     size_t variable_capacity;
     ScConstant *constants;
     size_t constant_count;
+    ScConstant *states;
+    size_t state_count;
     size_t next_variable_offset;
     int current_scene_auto_fade;
     int current_scene_auto_fade_speed;
@@ -514,6 +516,116 @@ static int reserve_array_variable(ScContext *ctx, const char *raw_id,
     return 1;
 }
 
+
+typedef struct {
+    char name[GBS_MODEL_TEXT_CAP];
+    unsigned count;
+    unsigned first;
+} ScStateName;
+
+static int load_project_states(const GbsProject *project, ScContext *ctx) {
+    ScStateName names[512];
+    size_t name_count = 0;
+    unsigned order = 0;
+    memset(names, 0, sizeof(names));
+    for (size_t r = 0; r < project->resource_count; r++) {
+        const GbsResource *resource = &project->resources[r];
+        if (strcmp(resource->type, "sprite") != 0) continue;
+        GbsJsonDocument document;
+        if (!gbs_json_document_open(&document, resource->path)) continue;
+        size_t count = 0;
+        if (!gbs_json_document_array_length(&document, "/states", &count)) {
+            gbs_json_document_close(&document);
+            continue;
+        }
+        if (count > 512u) {
+            gbs_json_document_close(&document);
+            snprintf(ctx->error, sizeof(ctx->error), "Sprite has too many animation states");
+            return 0;
+        }
+        for (size_t i = 0; i < count; i++) {
+            char base[GBS_SCRIPT_MAX_PATH], name_path[GBS_SCRIPT_MAX_PATH];
+            char name[GBS_MODEL_TEXT_CAP] = "";
+            if (!append_index(base, sizeof(base), "/states", i) ||
+                !append_pointer(name_path, sizeof(name_path), base, "name")) continue;
+            if (!gbs_json_document_read_string(&document, name_path, name, sizeof(name)) ||
+                !name[0]) continue;
+            size_t found = 0;
+            while (found < name_count && strcmp(names[found].name, name) != 0) found++;
+            if (found == name_count) {
+                if (name_count >= sizeof(names) / sizeof(names[0])) {
+                    gbs_json_document_close(&document);
+                    snprintf(ctx->error, sizeof(ctx->error), "Project exceeds the native 512-state limit");
+                    return 0;
+                }
+                snprintf(names[name_count].name, sizeof(names[name_count].name), "%s", name);
+                names[name_count].first = order++;
+                name_count++;
+            }
+            names[found].count++;
+        }
+        gbs_json_document_close(&document);
+    }
+    /* GB Studio orders names by descending frequency; ties preserve first appearance. */
+    for (size_t i = 0; i < name_count; i++) {
+        for (size_t j = i + 1; j < name_count; j++) {
+            if (names[j].count > names[i].count ||
+                (names[j].count == names[i].count && names[j].first < names[i].first)) {
+                ScStateName swap = names[i];
+                names[i] = names[j];
+                names[j] = swap;
+            }
+        }
+    }
+    ctx->states = (ScConstant *)calloc(name_count + 1u, sizeof(ScConstant));
+    if (!ctx->states) {
+        snprintf(ctx->error, sizeof(ctx->error), "Not enough memory for project animation states");
+        return 0;
+    }
+    snprintf(ctx->states[0].id, sizeof(ctx->states[0].id), "");
+    snprintf(ctx->states[0].symbol, sizeof(ctx->states[0].symbol), "STATE_DEFAULT");
+    ctx->states[0].value = 0;
+    ctx->state_count = 1;
+    for (size_t i = 0; i < name_count; i++) {
+        char ref[SC_TEXT_CAP] = "STATE_";
+        size_t used = strlen(ref);
+        for (size_t j = 0; names[i].name[j] && used + 1u < sizeof(ref); j++) {
+            unsigned char ch = (unsigned char)names[i].name[j];
+            if (ch == ' ') continue;
+            if (isalnum(ch) || ch == '_') ref[used++] = (char)toupper(ch);
+        }
+        ref[used] = '\0';
+        if (used == strlen("STATE_")) strcat(ref, "S");
+        unsigned suffix = 1;
+        int collision = 1;
+        while (collision) {
+            collision = 0;
+            for (size_t j = 0; j < ctx->state_count; j++) {
+                if (strcmp(ctx->states[j].symbol, ref) == 0) {
+                    collision = 1;
+                    int n = snprintf(ref, sizeof(ref), "STATE_");
+                    if (n < 0) return 0;
+                    used = strlen(ref);
+                    for (size_t k = 0; names[i].name[k] && used + 1u < sizeof(ref); k++) {
+                        unsigned char ch = (unsigned char)names[i].name[k];
+                        if (ch == ' ') continue;
+                        if (isalnum(ch) || ch == '_') ref[used++] = (char)toupper(ch);
+                    }
+                    ref[used] = '\0';
+                    if (used == strlen("STATE_")) strcat(ref, "S");
+                    snprintf(ref + strlen(ref), sizeof(ref) - strlen(ref), "_%u", suffix++);
+                    break;
+                }
+            }
+        }
+        ScConstant *state = &ctx->states[ctx->state_count++];
+        snprintf(state->id, sizeof(state->id), "%s", names[i].name);
+        snprintf(state->symbol, sizeof(state->symbol), "%s", ref);
+        state->value = (int)i + 1;
+    }
+    return 1;
+}
+
 static int resolve_constant(ScContext *ctx, const char *id,
                             char *symbol, size_t symbol_capacity) {
     for (size_t i = 0; i < ctx->constant_count; i++) {
@@ -574,6 +686,12 @@ static int write_global_tables(ScContext *ctx) {
         if (!constant->symbol[0]) continue;
         if (fprintf(inc, "%s = %d\n", constant->symbol, constant->value) < 0 ||
             fprintf(header, "#define %s %d\n", constant->symbol, constant->value) < 0)
+            ok = 0;
+    }
+    for (size_t i = 0; ok && i < ctx->state_count; i++) {
+        const ScConstant *state = &ctx->states[i];
+        if (fprintf(inc, "%s = %d\n", state->symbol, state->value) < 0 ||
+            fprintf(header, "#define %s %d\n", state->symbol, state->value) < 0)
             ok = 0;
     }
     if (ok && fputs("\n#endif\n", header) < 0) ok = 0;
@@ -3371,22 +3489,22 @@ static int compile_actor_set_state(ScContext *ctx,
         snprintf(ctx->error, sizeof(ctx->error), "Actor animation state arguments are malformed");
         return 0;
     }
-    char ref[SC_TEXT_CAP];
-    size_t used = 0;
-    const char *name = state[0] ? state : "Default";
-    if (snprintf(ref, sizeof(ref), "STATE_") >= (int)sizeof(ref)) return 0;
-    used = strlen(ref);
-    for (size_t i = 0; name[i] && used + 1u < sizeof(ref); i++) {
-        unsigned char ch = (unsigned char)name[i];
-        if (ch == ' ') continue;
-        if (isalnum(ch) || ch == '_') ref[used++] = (char)toupper(ch);
+    const char *state_symbol = NULL;
+    for (size_t i = 0; i < ctx->state_count; i++) {
+        if (strcmp(ctx->states[i].id, state) == 0) {
+            state_symbol = ctx->states[i].symbol;
+            break;
+        }
     }
-    ref[used] = '\0';
-    if (used == strlen("STATE_")) strcat(ref, "S");
+    if (!state_symbol) {
+        snprintf(ctx->error, sizeof(ctx->error),
+                 "Animation state '%s' does not exist in any project sprite", state);
+        return 0;
+    }
     if (!buffer_append(&ctx->body,
         "        VM_ACTOR_SET_ANIM_SET .LOCAL_TMP0_ACTOR, %s\n"
         "        VM_ACTOR_SET_FLAGS .LOCAL_TMP0_ACTOR, %s, .ACTOR_FLAG_ANIM_NOLOOP\n",
-        ref, loop ? "0" : ".ACTOR_FLAG_ANIM_NOLOOP")) return 0;
+        state_symbol, loop ? "0" : ".ACTOR_FLAG_ANIM_NOLOOP")) return 0;
     return 1;
 }
 
@@ -4265,10 +4383,13 @@ int gbs_compile_project_scripts(const char *project_root,
         return 0;
     }
 
-    if (!load_project_variables(project, &context)) {
+    if (!load_project_variables(project, &context) ||
+        !load_project_states(project, &context)) {
         set_error(error, error_capacity, context.error);
         free(context.variables);
         free(context.constants);
+    free(context.states);
+        free(context.states);
         free(project);
         return 0;
     }
