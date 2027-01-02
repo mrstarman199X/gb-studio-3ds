@@ -82,6 +82,8 @@ typedef struct {
     int has_fade_dependency;
     int has_text_dependency;
     int has_overlay_dependency;
+    int has_camera_settings_dependency;
+    int has_scene_update_dependency;
     ScVariable *variables;
     size_t variable_count;
     size_t variable_capacity;
@@ -831,6 +833,10 @@ static int output_script(ScContext *ctx) {
         fputs(".globl _text_ff_joypad, _text_draw_speed, _text_out_speed, _text_in_speed\n", source) < 0) ok = 0;
     if (ok && ctx->has_overlay_dependency &&
         fputs(".globl _overlay_cut_scanline\n", source) < 0) ok = 0;
+    if (ok && ctx->has_camera_settings_dependency &&
+        fputs(".globl _camera_settings\n", source) < 0) ok = 0;
+    if (ok && ctx->has_scene_update_dependency &&
+        fputs(".globl _pause_state_update\n", source) < 0) ok = 0;
     for (size_t i = 0; ok && i < ctx->sound_dependency_count; i++) {
         const char *symbol = ctx->sound_dependencies[i].symbol;
         if (fprintf(source, ".globl ___bank_%s, _%s, ___mute_mask_%s\n",
@@ -2885,6 +2891,140 @@ static int compile_camera_property(ScContext *ctx,
         "            .R_STOP\n", symbol);
 }
 
+
+static int compile_scene_switch(ScContext *ctx, const GbsScriptEvent *event) {
+    char scene_id[GBS_MODEL_TEXT_CAP] = "", direction[16] = "down";
+    char x_pointer[GBS_SCRIPT_MAX_PATH], y_pointer[GBS_SCRIPT_MAX_PATH];
+    int fade_speed = 2;
+    if (!read_argument_string(event, "sceneId", scene_id, sizeof(scene_id)) ||
+        !args_pointer(x_pointer, sizeof(x_pointer), event, "x") ||
+        !args_pointer(y_pointer, sizeof(y_pointer), event, "y") ||
+        !read_argument_integer_default(event, "fadeSpeed", 2, &fade_speed) ||
+        fade_speed < 0 || fade_speed > 6) {
+        snprintf(ctx->error, sizeof(ctx->error), "Scene switch arguments are malformed");
+        return 0;
+    }
+    (void)read_argument_string(event, "direction", direction, sizeof(direction));
+    const GbsResource *scene = NULL;
+    for (size_t i = 0; i < ctx->project->resource_count; i++) {
+        const GbsResource *candidate = &ctx->project->resources[i];
+        if (strcmp(candidate->type, "scene") == 0 &&
+            strcmp(candidate->id, scene_id) == 0) {
+            scene = candidate;
+            break;
+        }
+    }
+    if (!scene) {
+        snprintf(ctx->error, sizeof(ctx->error), "Scene %s does not exist in the project", scene_id);
+        return 0;
+    }
+    char symbol[SC_TEXT_CAP] = "";
+    if (!gbs_json_read_string(scene->path, "symbol", symbol, sizeof(symbol)) ||
+        !safe_symbol(symbol) || !add_asset_dependency(ctx, symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Destination scene has an invalid GBVM symbol");
+        return 0;
+    }
+    if (fade_speed > 0) {
+        static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
+        ctx->has_fade_dependency = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_SET_CONST_INT8 _fade_frames_per_step, 0x%02X\n"
+            "        VM_FADE_OUT 1\n", fade_speeds[fade_speed])) return 0;
+    }
+    ctx->has_actor_local = 1;
+    if (!buffer_append(&ctx->body, "        VM_RPN\n") ||
+        !emit_script_value_rpn(ctx, event->document, x_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 8\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 1)/\n") ||
+        !emit_script_value_rpn(ctx, event->document, y_pointer, 0u) ||
+        !buffer_append(&ctx->body,
+            "            .R_INT8 8\n"
+            "            .R_OPERATOR .SHL\n"
+            "            .R_REF_SET ^/(.LOCAL_TMP0_ACTOR + 2)/\n"
+            "            .R_STOP\n"
+            "        VM_SET_CONST .LOCAL_TMP0_ACTOR, 0\n"
+            "        VM_ACTOR_SET_POS .LOCAL_TMP0_ACTOR\n")) return 0;
+    const char *dir = NULL;
+    if (strcmp(direction, "down") == 0) dir = ".DIR_DOWN";
+    else if (strcmp(direction, "left") == 0) dir = ".DIR_LEFT";
+    else if (strcmp(direction, "right") == 0) dir = ".DIR_RIGHT";
+    else if (strcmp(direction, "up") == 0) dir = ".DIR_UP";
+    else {
+        snprintf(ctx->error, sizeof(ctx->error), "Scene switch direction is invalid");
+        return 0;
+    }
+    ctx->has_camera_settings_dependency = 1;
+    return buffer_append(&ctx->body,
+        "        VM_ACTOR_SET_DIR .LOCAL_TMP0_ACTOR, %s\n"
+        "        VM_SET_CONST_INT8 _camera_settings, .CAMERA_LOCK\n"
+        "        VM_RAISE EXCEPTION_CHANGE_SCENE, 3\n"
+        "        IMPORT_FAR_PTR_DATA _%s\n", dir, symbol);
+}
+
+static int compile_scene_state_event(ScContext *ctx,
+                                     const GbsScriptEvent *event) {
+    int fade_speed = 2;
+    if (strcmp(event->command, "EVENT_SCENE_PUSH_STATE") == 0)
+        return buffer_append(&ctx->body, "        VM_SCENE_PUSH\n");
+    if (strcmp(event->command, "EVENT_SCENE_RESET_STATE") == 0)
+        return buffer_append(&ctx->body, "        VM_SCENE_STACK_RESET\n");
+    if (strcmp(event->command, "EVENT_SCENE_UPDATE_PAUSE") == 0 ||
+        strcmp(event->command, "EVENT_SCENE_UPDATE_RESUME") == 0) {
+        ctx->has_scene_update_dependency = 1;
+        return buffer_append(&ctx->body, "        VM_SET_CONST_INT8 _pause_state_update, %d\n",
+            strcmp(event->command, "EVENT_SCENE_UPDATE_PAUSE") == 0 ? 1 : 0);
+    }
+    if (!read_argument_integer_default(event, "fadeSpeed", 2, &fade_speed) ||
+        fade_speed < 0 || fade_speed > 6) {
+        snprintf(ctx->error, sizeof(ctx->error), "Scene state fade speed is invalid");
+        return 0;
+    }
+    if (fade_speed > 0) {
+        static const unsigned fade_speeds[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F};
+        ctx->has_fade_dependency = 1;
+        if (!buffer_append(&ctx->body,
+            "        VM_SET_CONST_INT8 _fade_frames_per_step, 0x%02X\n"
+            "        VM_FADE_OUT 1\n", fade_speeds[fade_speed])) return 0;
+    }
+    ctx->has_camera_settings_dependency = 1;
+    if (!buffer_append(&ctx->body,
+        "        VM_SET_CONST_INT8 _camera_settings, .CAMERA_LOCK\n")) return 0;
+    if (strcmp(event->command, "EVENT_SCENE_POP_STATE") == 0)
+        return buffer_append(&ctx->body, "        VM_SCENE_POP\n        VM_STOP\n");
+    if (strcmp(event->command, "EVENT_SCENE_POP_ALL_STATE") == 0)
+        return buffer_append(&ctx->body, "        VM_SCENE_POP_ALL\n        VM_STOP\n");
+    return 0;
+}
+
+static int compile_music_play(ScContext *ctx, const GbsScriptEvent *event) {
+    char id[GBS_MODEL_TEXT_CAP] = "", symbol[SC_TEXT_CAP] = "";
+    int loop = 0;
+    if (!read_argument_string(event, "musicId", id, sizeof(id)) ||
+        !read_argument_boolean_default(event, "loop", 0, &loop)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Music play arguments are malformed");
+        return 0;
+    }
+    const GbsResource *music = NULL;
+    for (size_t i = 0; i < ctx->project->resource_count; i++) {
+        const GbsResource *candidate = &ctx->project->resources[i];
+        if (strcmp(candidate->type, "music") == 0 &&
+            strcmp(candidate->id, id) == 0) {
+            music = candidate;
+            break;
+        }
+    }
+    if (!music || !gbs_json_read_string(music->path, "symbol", symbol, sizeof(symbol)) ||
+        !safe_symbol(symbol) || !add_asset_dependency(ctx, symbol)) {
+        snprintf(ctx->error, sizeof(ctx->error), "Music resource is missing or lacks a valid data symbol");
+        return 0;
+    }
+    return buffer_append(&ctx->body,
+        "        VM_MUSIC_PLAY ___bank_%s, _%s, %s\n",
+        symbol, symbol, loop ? ".MUSIC_LOOP" : ".MUSIC_NO_LOOP");
+}
+
 static int compile_overlay_event(ScContext *ctx, const GbsScriptEvent *event) {
     int x = 0, y = 0, speed = -3;
     if (strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0)
@@ -4010,6 +4150,17 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_camera_set_lock(ctx, event);
     if (strcmp(event->command, "EVENT_CAMERA_PROPERTY_SET") == 0)
         return compile_camera_property(ctx, event);
+    if (strcmp(event->command, "EVENT_SWITCH_SCENE") == 0)
+        return compile_scene_switch(ctx, event);
+    if (strcmp(event->command, "EVENT_SCENE_PUSH_STATE") == 0 ||
+        strcmp(event->command, "EVENT_SCENE_POP_STATE") == 0 ||
+        strcmp(event->command, "EVENT_SCENE_POP_ALL_STATE") == 0 ||
+        strcmp(event->command, "EVENT_SCENE_RESET_STATE") == 0 ||
+        strcmp(event->command, "EVENT_SCENE_UPDATE_PAUSE") == 0 ||
+        strcmp(event->command, "EVENT_SCENE_UPDATE_RESUME") == 0)
+        return compile_scene_state_event(ctx, event);
+    if (strcmp(event->command, "EVENT_MUSIC_PLAY") == 0)
+        return compile_music_play(ctx, event);
     if (strcmp(event->command, "EVENT_CALL_CUSTOM_EVENT") == 0)
         return compile_call_custom_event(ctx, event);
 
@@ -4490,6 +4641,8 @@ static int script_event_bridge(const GbsScriptSource *source,
         ctx->has_fade_dependency = 0;
         ctx->has_text_dependency = 0;
         ctx->has_overlay_dependency = 0;
+        ctx->has_camera_settings_dependency = 0;
+        ctx->has_scene_update_dependency = 0;
         ctx->current_scene_auto_fade = 0;
         ctx->current_scene_auto_fade_speed = 1;
         ctx->current_scene_manual_fade = 0;
