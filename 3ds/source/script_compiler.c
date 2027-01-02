@@ -1711,6 +1711,20 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return buffer_append(&ctx->body, "        VM_MUSIC_STOP\n");
     }
 
+    /* These control-flow commands do not require event arguments or scene
+       metadata, so they can be emitted directly and exactly as GB Studio does. */
+    if (strcmp(event->command, "EVENT_IDLE") == 0)
+        return buffer_append(&ctx->body, "        VM_IDLE\n");
+
+    if (strcmp(event->command, "EVENT_SCRIPT_LOCK") == 0)
+        return buffer_append(&ctx->body, "        VM_LOCK\n");
+
+    if (strcmp(event->command, "EVENT_SCRIPT_UNLOCK") == 0)
+        return buffer_append(&ctx->body, "        VM_UNLOCK\n");
+
+    if (strcmp(event->command, "EVENT_STOP") == 0)
+        return buffer_append(&ctx->body, "        VM_STOP\n");
+
     if (strcmp(event->command, "EVENT_RNG_SEED") == 0)
         return buffer_append(&ctx->body, "        VM_RANDOMIZE\n");
 
