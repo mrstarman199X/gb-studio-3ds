@@ -1524,7 +1524,7 @@ static int compile_variable_math(ScContext *ctx, const GbsScriptEvent *event) {
 }
 
 static int compile_variable_flags(ScContext *ctx, const GbsScriptEvent *event,
-                                  int clear_flags) {
+                                  int mode) {
     char id[GBS_MODEL_TEXT_CAP]="",variable[SC_TEXT_CAP]="";
     if(!read_argument_string(event,"variable",id,sizeof(id))||
        !resolve_variable(ctx,id,variable,sizeof(variable))){
@@ -1539,7 +1539,10 @@ static int compile_variable_flags(ScContext *ctx, const GbsScriptEvent *event,
         (void)gbs_json_document_read_boolean(event->document,pointer,&enabled);
         if(enabled)mask|=1u<<i;
     }
-    if(clear_flags)return buffer_append(&ctx->body,
+    if (mode == 2)
+        return buffer_append(&ctx->body,
+            "        VM_SET_CONST %s, %u\n", variable, mask);
+    if (mode == 1) return buffer_append(&ctx->body,
         "            .R_REF %s\n"
         "            .R_INT16 -1\n"
         "            .R_INT16 %u\n"
@@ -1581,7 +1584,7 @@ static int compile_variables_reset(ScContext *ctx) {
     /* GB Studio clears the complete global variable block, including unused
        gaps and arrays, rather than issuing one assignment per variable. */
     return buffer_append(&ctx->body,
-                         "        VM_MEMSET 0, 0, MAX_GLOBAL_VARS\\n");
+                         "        VM_MEMSET 0, 0, MAX_GLOBAL_VARS\n");
 }
 
 static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
@@ -1702,6 +1705,8 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_variable_flags(ctx, event, 0);
     if (strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0)
         return compile_variable_flags(ctx, event, 1);
+    if (strcmp(event->command, "EVENT_SET_FLAGS") == 0)
+        return compile_variable_flags(ctx, event, 2);
 
     if (strcmp(event->command, "EVENT_SET_VALUE") == 0)
         return compile_variable_set(ctx, event);
@@ -1873,7 +1878,10 @@ static int variable_discovery_bridge(const GbsScriptSource *source,
     if (strcmp(event->command, "EVENT_INC_VALUE") == 0 ||
         strcmp(event->command, "EVENT_DEC_VALUE") == 0 ||
         strcmp(event->command, "EVENT_SET_TRUE") == 0 ||
-        strcmp(event->command, "EVENT_SET_FALSE") == 0) {
+        strcmp(event->command, "EVENT_SET_FALSE") == 0 ||
+        strcmp(event->command, "EVENT_ADD_FLAGS") == 0 ||
+        strcmp(event->command, "EVENT_CLEAR_FLAGS") == 0 ||
+        strcmp(event->command, "EVENT_SET_FLAGS") == 0) {
         if (read_argument_string(event, "variable", id, sizeof(id)))
             return resolve_variable(ctx, id, symbol, sizeof(symbol));
         return 1;
