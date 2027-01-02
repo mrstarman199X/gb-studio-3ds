@@ -2164,6 +2164,101 @@ static int compile_call_custom_event(ScContext *ctx,
                          symbol, symbol);
 }
 
+
+static int compile_input_await(ScContext *ctx, const GbsScriptEvent *event) {
+    static const struct { const char *name; unsigned mask; } keys[] = {
+        {"left", 0x02}, {"right", 0x01}, {"up", 0x04}, {"down", 0x08},
+        {"a", 0x10}, {"b", 0x20}, {"select", 0x40}, {"start", 0x80}
+    };
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    size_t count = 0;
+    unsigned mask = 0;
+    if (!args_pointer(pointer, sizeof(pointer), event, "input") ||
+        !gbs_json_document_array_length(event->document, pointer, &count) ||
+        count > 8u) {
+        snprintf(ctx->error, sizeof(ctx->error), "Input wait has an invalid button list");
+        return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+        char item_pointer[GBS_SCRIPT_MAX_PATH], name[16] = "";
+        if (!append_index(item_pointer, sizeof(item_pointer), pointer, i) ||
+            !gbs_json_document_array_read_string(event->document, pointer, i,
+                                                  name, sizeof(name))) {
+            snprintf(ctx->error, sizeof(ctx->error), "Input wait contains an invalid button name");
+            return 0;
+        }
+        int found = 0;
+        for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+            if (strcmp(name, keys[k].name) == 0) {
+                mask |= keys[k].mask;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            snprintf(ctx->error, sizeof(ctx->error), "Unsupported input button '%s'", name);
+            return 0;
+        }
+    }
+    if (!mask) mask = 255u;
+    return buffer_append(&ctx->body, "        VM_INPUT_WAIT %u\n", mask);
+}
+
+static int compile_camera_shake(ScContext *ctx, const GbsScriptEvent *event) {
+    char units[16] = "time", direction[24] = "horizontal";
+    char pointer[GBS_SCRIPT_MAX_PATH];
+    double duration = 0.5, magnitude = 5.0;
+    if (!read_argument_string(event, "units", units, sizeof(units)))
+        snprintf(units, sizeof(units), "time");
+    const char *duration_key = strcmp(units, "frames") == 0 ? "frames" : "time";
+    if (strcmp(units, "frames") != 0 && strcmp(units, "time") != 0) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera shake has an unsupported duration unit");
+        return 0;
+    }
+    if (!args_pointer(pointer, sizeof(pointer), event, duration_key) ||
+        !read_script_number(event->document, pointer,
+                            strcmp(units, "frames") == 0 ? 30.0 : 0.5,
+                            &duration) ||
+        !read_argument_string(event, "shakeDirection", direction, sizeof(direction))) {
+        if (!ctx->error[0])
+            snprintf(ctx->error, sizeof(ctx->error), "Camera shake duration or direction is malformed");
+        return 0;
+    }
+    double frame_value = strcmp(units, "frames") == 0 ? duration : ceil(duration * 60.0);
+    if (frame_value < 0 || frame_value > 3600 || floor(frame_value) != frame_value) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera shake duration is outside 0-3600 frames");
+        return 0;
+    }
+    if (frame_value == 0) return 1;
+    const char *axis = NULL;
+    if (strcmp(direction, "horizontal") == 0) axis = ".CAMERA_SHAKE_X";
+    else if (strcmp(direction, "vertical") == 0) axis = ".CAMERA_SHAKE_Y";
+    else if (strcmp(direction, "diagonal") == 0)
+        axis = "^/(.CAMERA_SHAKE_X | .CAMERA_SHAKE_Y)/";
+    else {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera shake direction is unsupported");
+        return 0;
+    }
+    if (!args_pointer(pointer, sizeof(pointer), event, "magnitude") ||
+        !read_script_number(event->document, pointer, 5.0, &magnitude) ||
+        floor(magnitude) != magnitude || magnitude < 0 || magnitude > 255) {
+        snprintf(ctx->error, sizeof(ctx->error), "Camera shake magnitude must be an integer from 0 to 255 in this compiler build");
+        return 0;
+    }
+    ctx->has_camera_local = 1;
+    ctx->has_camera_dependency = 1;
+    if (!buffer_append(&ctx->body,
+        "        VM_SET_CONST .LOCAL_TMP0_CAMERA_SHAKE_ARGS, %.0f\n"
+        "        VM_SET_CONST ^/(.LOCAL_TMP0_CAMERA_SHAKE_ARGS + 1)/, %s\n"
+        "        VM_RPN\n"
+        "            .R_INT16 %.0f\n"
+        "            .R_REF_SET ^/(.LOCAL_TMP0_CAMERA_SHAKE_ARGS + 2)/\n"
+        "            .R_STOP\n"
+        "        VM_INVOKE b_camera_shake_frames, _camera_shake_frames, 0, .LOCAL_TMP0_CAMERA_SHAKE_ARGS\n",
+        frame_value, axis, magnitude)) return 0;
+    return 1;
+}
+
 static int compile_overlay_event(ScContext *ctx, const GbsScriptEvent *event) {
     int x = 0, y = 0, speed = -3;
     if (strcmp(event->command, "EVENT_OVERLAY_HIDE") == 0)
@@ -2519,6 +2614,10 @@ static int compile_event(ScContext *ctx, const GbsScriptEvent *event) {
         return compile_overlay_event(ctx, event);
     if (strcmp(event->command, "EVENT_TEXT_SET_ANIMATION_SPEED") == 0)
         return compile_text_animation_speed(ctx, event);
+    if (strcmp(event->command, "EVENT_AWAIT_INPUT") == 0)
+        return compile_input_await(ctx, event);
+    if (strcmp(event->command, "EVENT_CAMERA_SHAKE") == 0)
+        return compile_camera_shake(ctx, event);
     if (strcmp(event->command, "EVENT_CALL_CUSTOM_EVENT") == 0)
         return compile_call_custom_event(ctx, event);
 
