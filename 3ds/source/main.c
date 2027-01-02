@@ -97,17 +97,22 @@ int main(int argc, char **argv) {
         if (down & KEY_START) {
             break;
         }
+        int redraw_menu = 0;
         if (down & KEY_UP) {
             selected_item = (selected_item + MENU_COUNT - 1) % MENU_COUNT;
+            redraw_menu = 1;
         }
         if (down & KEY_DOWN) {
             selected_item = (selected_item + 1) % MENU_COUNT;
+            redraw_menu = 1;
         }
         if (down & KEY_A) {
             select_item();
+            redraw_menu = 1;
         }
         if (down & KEY_B) {
             notice = "Choose a section with the D-pad or touch screen.";
+            redraw_menu = 1;
         }
 
         if (down & KEY_TOUCH) {
@@ -118,11 +123,14 @@ int main(int argc, char **argv) {
                 if (tapped >= 0 && tapped < MENU_COUNT) {
                     selected_item = tapped;
                     select_item();
+                    redraw_menu = 1;
                 }
             }
         }
 
-        draw_bottom_screen();
+        /* Avoid clearing and repainting the text console on every idle frame.
+           Full-screen console clears can produce visible tearing/overdraw on o3DS. */
+        if (redraw_menu) draw_bottom_screen();
         gspWaitForVBlank();
     }
 
